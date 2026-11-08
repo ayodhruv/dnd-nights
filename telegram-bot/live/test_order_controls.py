@@ -39,10 +39,12 @@ class OrderControlTests(unittest.TestCase):
     def test_selection_details_confirm_back_and_void(self):
         r=self.booking()
         asyncio.run(app.orders(self.u,self.c))
-        self.assertIn('order:'+r['serial']+':0',[b.callback_data for b in self.buttons()])
+        card=self.chat.send_message.call_args_list[0]
+        self.assertIn('<b>Order '+r['serial']+'</b>',card.args[0])
+        self.assertIn('voidask:'+r['serial']+':0',[b.callback_data for row in card.kwargs['reply_markup'].inline_keyboard for b in row])
         self.click('order:'+r['serial']+':0')
         self.assertIn('<b>S$25.00</b>',self.text())
-        self.assertIn('Void order',[b.text for b in self.buttons()])
+        self.assertIn('Void '+r['serial'],[b.text for b in self.buttons()])
         self.click('voidask:'+r['serial']+':0')
         self.assertIn('NOT paid',self.text())
         self.assertEqual(self.ledger.order(r['serial'])['status'],'expired')
@@ -51,7 +53,7 @@ class OrderControlTests(unittest.TestCase):
         self.click('voidyes:'+r['serial']+':0')
         self.assertEqual(self.ledger.order(r['serial'])['status'],'cancelled')
         self.assertIn('Order voided',self.text())
-        self.assertNotIn('Void order',[b.text for b in self.buttons()])
+        self.assertFalse(any(b.callback_data.startswith('void') for b in self.buttons()))
         with self.ledger.db() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM audit WHERE action='guest_voided_expired'").fetchone()[0],1)
             self.assertEqual(db.execute('SELECT COUNT(*) FROM tickets').fetchone()[0],1)
@@ -117,12 +119,28 @@ class OrderControlTests(unittest.TestCase):
         for _ in range(23):self.booking()
         seen=[]
         for page in range(3):
+            self.chat.send_message.reset_mock()
             self.click('orders:'+str(page))
             buttons=self.buttons()
-            seen.extend(b.callback_data.split(':')[1] for b in buttons if b.callback_data.startswith('order:'))
+            cards=self.chat.send_message.call_args_list[:-1]
+            self.assertEqual(len(cards),8 if page<2 else 7)
+            for card in cards:
+                serial=card.args[0].split('<b>Order ')[1].split('</b>')[0]
+                seen.append(serial)
+                actions=[b for row in card.kwargs['reply_markup'].inline_keyboard for b in row]
+                self.assertEqual([b.callback_data for b in actions],['paid:'+serial,f'voidask:{serial}:{page}'])
+                self.assertEqual([b.text for b in actions],['I already paid — request review','Void '+serial])
+                self.assertTrue(all(len(b.callback_data.encode())<=64 for b in actions))
             self.assertIn(f'Page {page+1} of 3',self.text())
             self.assertTrue(all(len(b.callback_data.encode())<=64 for b in buttons))
         self.assertEqual(len(seen),23);self.assertEqual(len(set(seen)),23)
+    def test_each_expired_card_voids_only_its_own_order(self):
+        first=self.booking();second=self.booking()
+        asyncio.run(app.orders(self.u,self.c))
+        self.assertEqual(self.chat.send_message.call_count,3)
+        self.click('voidyes:'+first['serial']+':0')
+        self.assertEqual(self.ledger.order(first['serial'])['status'],'cancelled')
+        self.assertEqual(self.ledger.order(second['serial'])['status'],'expired')
     def test_no_void_button_for_live_or_paid_orders(self):
         for state in ['pending','review','review_late','paid']:
             r=self.booking(expired=False)

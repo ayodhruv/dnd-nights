@@ -2,7 +2,7 @@
 
 ## Guest order navigation and expired cancellations
 
-`/orders` shows paginated order buttons (eight per page). Selecting a button opens the quantity, bold total, expected payer and current status, with Back navigation. Pending orders keep their payment actions; expired orders offer payment review or **Void order**. Voiding requires a second confirmation stating that the guest has not paid.
+`/orders` shows a separate order card for each booking (eight per page), with the full order serial in bold, quantity, bold total, expected payer and current status. Order details are message text so long button labels cannot hide them. Pending orders keep their payment actions; each expired order has its own **I already paid — request review** and **Void [full order serial]** buttons directly below its details. Voiding requires a second confirmation stating that the guest has not paid. Older order-selection buttons still open the matching card.
 
 Guests can void only their own expired orders. The ledger checks ownership and current status inside one write transaction, retains the order/ticket/audit history as `cancelled`, and blocks old payment/review buttons from reopening it. Paid, pending and review orders cannot be guest-voided. The existing staff `/void` command remains separate. No refund is performed. Repeated confirmations are idempotent.
 

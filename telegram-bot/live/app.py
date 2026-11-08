@@ -193,25 +193,26 @@ async def orders(u,c,page=0):
     if not rows:return await say(u,'No live orders yet. Use /buy. Earlier TEST tickets are not part of live sales.')
     pages=(len(rows)+ORDER_PAGE_SIZE-1)//ORDER_PAGE_SIZE
     page=max(0,min(page,pages-1))
-    items=[(f"{r['serial']} · {r['quantity']} ticket(s) · {guest_order_status(r['status'])}",f"order:{r['serial']}:{page}")
-           for r in rows[page*ORDER_PAGE_SIZE:(page+1)*ORDER_PAGE_SIZE]]
+    for r in rows[page*ORDER_PAGE_SIZE:(page+1)*ORDER_PAGE_SIZE]:
+        await order_details(u,r,page,show_back=False)
+    items=[]
     if page:items.append(('← Previous orders',f'orders:{page-1}'))
     if page+1<pages:items.append(('Next orders →',f'orders:{page+1}'))
     items.append(('← Main menu','menu'))
-    await say(u,f'Choose an order to view its details.\nPage {page+1} of {pages}.',keys(*items))
+    await say(u,f'My orders · Page {page+1} of {pages}',keys(*items))
 def owned_order(serial,user):
     r=ledger.order(serial)
     if not r or r['user_id']!=user:raise ValueError('Order unavailable.')
     return r
-async def order_details(u,r,page=0):
+async def order_details(u,r,page=0,show_back=True):
     if r['user_id']!=u.effective_user.id:return await say(u,'Order unavailable.')
     items=[]
     if r['status']=='pending':items.extend([('View payment QR','pay:'+r['serial']),('I have paid','paid:'+r['serial'])])
-    if r['status']=='expired':items.extend([('I already paid — request review','paid:'+r['serial']),('Void order',f"voidask:{r['serial']}:{page}")])
+    if r['status']=='expired':items.extend([('I already paid — request review','paid:'+r['serial']),(f"Void {r['serial']}",f"voidask:{r['serial']}:{page}")])
     if r['status']=='paid':items.append(('Resend paid tickets','tickets'))
-    items.append(('← My orders',f'orders:{page}'))
+    if show_back:items.append(('← My orders',f'orders:{page}'))
     d=json.loads(r['details'])
-    await say(u,f"Order {escape(r['serial'])}\nQuantity: {r['quantity']}\nTotal: <b>S${r['total_cents']/100:.2f}</b>\nExpected bank sender: {escape(d.get('payer_name') or d['name'])}\nStatus: {guest_order_status(r['status'])}{drink_note(d)}",keys(*items),parse_mode='HTML')
+    await say(u,f"<b>Order {escape(r['serial'])}</b>\nQuantity: {r['quantity']}\nTotal: <b>S${r['total_cents']/100:.2f}</b>\nExpected bank sender: {escape(d.get('payer_name') or d['name'])}\nStatus: {guest_order_status(r['status'])}{drink_note(d)}",keys(*items) if items else None,parse_mode='HTML')
 async def payment(u,r):
     if r['user_id']!=u.effective_user.id:return await say(u,'Order unavailable.')
     if r['status']!='pending':return await say(u,'Payment window is closed or this order was submitted. Do not pay again. Use /orders or /help.')
