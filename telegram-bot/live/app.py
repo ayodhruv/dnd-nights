@@ -184,16 +184,34 @@ def guest_order_status(status):
         'expired':'❌ Payment window expired',
         'rejected':'❌ Booking rejected',
         'void':'❌ Ticket voided',
+        'cancelled':'❌ Order voided',
     }.get(status,'Status unavailable — contact /help')
-async def orders(u,c):
+ORDER_PAGE_SIZE=8
+async def orders(u,c,page=0):
     if not await private(u):return
     rows=ledger.orders(u.effective_user.id)
     if not rows:return await say(u,'No live orders yet. Use /buy. Earlier TEST tickets are not part of live sales.')
-    for r in rows[:20]:
-        markup=keys(('View payment QR','pay:'+r['serial']),('I have paid','paid:'+r['serial'])) if r['status']=='pending' else None
-        if r['status']=='expired':markup=keys(('I already paid — request review','paid:'+r['serial']))
-        d=json.loads(r['details'])
-        await say(u,f"Order {escape(r['serial'])}\nQuantity: {r['quantity']}\nTotal: <b>S${r['total_cents']/100:.2f}</b>\nExpected bank sender: {escape(d.get('payer_name') or d['name'])}\nStatus: {guest_order_status(r['status'])}{drink_note(d)}",markup,parse_mode='HTML')
+    pages=(len(rows)+ORDER_PAGE_SIZE-1)//ORDER_PAGE_SIZE
+    page=max(0,min(page,pages-1))
+    items=[(f"{r['serial']} · {r['quantity']} ticket(s) · {guest_order_status(r['status'])}",f"order:{r['serial']}:{page}")
+           for r in rows[page*ORDER_PAGE_SIZE:(page+1)*ORDER_PAGE_SIZE]]
+    if page:items.append(('← Previous orders',f'orders:{page-1}'))
+    if page+1<pages:items.append(('Next orders →',f'orders:{page+1}'))
+    items.append(('← Main menu','menu'))
+    await say(u,f'Choose an order to view its details.\nPage {page+1} of {pages}.',keys(*items))
+def owned_order(serial,user):
+    r=ledger.order(serial)
+    if not r or r['user_id']!=user:raise ValueError('Order unavailable.')
+    return r
+async def order_details(u,r,page=0):
+    if r['user_id']!=u.effective_user.id:return await say(u,'Order unavailable.')
+    items=[]
+    if r['status']=='pending':items.extend([('View payment QR','pay:'+r['serial']),('I have paid','paid:'+r['serial'])])
+    if r['status']=='expired':items.extend([('I already paid — request review','paid:'+r['serial']),('Void order',f"voidask:{r['serial']}:{page}")])
+    if r['status']=='paid':items.append(('Resend paid tickets','tickets'))
+    items.append(('← My orders',f'orders:{page}'))
+    d=json.loads(r['details'])
+    await say(u,f"Order {escape(r['serial'])}\nQuantity: {r['quantity']}\nTotal: <b>S${r['total_cents']/100:.2f}</b>\nExpected bank sender: {escape(d.get('payer_name') or d['name'])}\nStatus: {guest_order_status(r['status'])}{drink_note(d)}",keys(*items),parse_mode='HTML')
 async def payment(u,r):
     if r['user_id']!=u.effective_user.id:return await say(u,'Order unavailable.')
     if r['status']!='pending':return await say(u,'Payment window is closed or this order was submitted. Do not pay again. Use /orders or /help.')
@@ -215,6 +233,20 @@ async def click(u,c):
         if key=='buy':return await buy(u,c)
         if key=='menu':return await start(u,c)
         if key=='orders':return await orders(u,c)
+        if key.startswith('orders:'):return await orders(u,c,int(key.split(':')[1]))
+        if key.startswith(('order:','voidask:','voidyes:')):
+            action,serial,page=key.split(':');page=max(0,int(page))
+            r=owned_order(serial,user)
+            if action=='order':return await order_details(u,r,page)
+            if action=='voidask':
+                if r['status']!='expired':return await order_details(u,r,page)
+                return await say(u,f'Void expired order {serial}?\n\nOnly continue if you have NOT paid. If you have already transferred money, choose Keep order and request payment review instead. Voiding does not refund money.',
+                    keys(('Yes, void this expired order',f'voidyes:{serial}:{page}'),('← Keep order',f'order:{serial}:{page}')))
+            changed=ledger.cancel_expired(serial,user)
+            await q.edit_message_reply_markup(reply_markup=None)
+            await say(u,'Expired order voided. Use /buy to make a new booking.' if changed else 'This order has already been voided.')
+            return await order_details(u,owned_order(serial,user),page)
+        if key=='tickets':return await tickets(u,c)
         if key=='help':return await help_cmd(u,c)
         if key=='event':return await event_cmd(u,c)
         if key=='prices':return await prices_cmd(u,c)
@@ -532,5 +564,6 @@ if __name__=='__main__':
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,answer))
     app.add_error_handler(error)
     app.run_polling(allowed_updates=['message','callback_query'],drop_pending_updates=False)
+
 
 

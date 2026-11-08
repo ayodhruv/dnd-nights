@@ -194,6 +194,18 @@ class Ledger:
             return db.execute('SELECT * FROM orders WHERE user_id=? ORDER BY created_at DESC',(user,)).fetchall()
     def tickets(self,serial):
         with self.db() as db:return db.execute('SELECT t.*,b.token IS NOT NULL AS free_drink,b.claimed_at AS drink_claimed_at FROM tickets t LEFT JOIN drink_benefits b USING(token) WHERE serial=? ORDER BY label',(serial,)).fetchall()
+    def cancel_expired(self,serial,user):
+        """Guest cancellation never deletes history or changes a reviewed/paid order."""
+        with self.db() as db:
+            db.execute('BEGIN IMMEDIATE');self.expire(db)
+            r=db.execute('SELECT * FROM orders WHERE serial=? AND user_id=?',(serial,user)).fetchone()
+            if not r:raise ValueError('Order unavailable.')
+            if r['status']=='cancelled':return False
+            if r['status']!='expired' or db.execute('SELECT 1 FROM payments WHERE serial=?',(serial,)).fetchone():
+                raise ValueError('Only expired orders can be voided here. If you have paid or requested review, contact /help.')
+            db.execute("UPDATE orders SET status='cancelled' WHERE serial=? AND user_id=? AND status='expired'",(serial,user))
+            self.audit(db,serial,'guest_voided_expired',user,'Guest confirmed cancellation; no refund or deletion.')
+            return True
     def submit(self,serial,user):
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE');self.expire(db)
@@ -394,4 +406,5 @@ class Ledger:
                  'serial':r['serial'],'payment_status':r['status'],
                  'entry_status':'Used' if r['used_at'] else ('Ready' if r['status']=='paid' else 'Not valid'),
                  'used_at':r['used_at'],'used_by':r['used_by']} for r in rows]}
+
 

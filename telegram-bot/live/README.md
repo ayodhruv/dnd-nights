@@ -1,5 +1,15 @@
 # DND Nights live bot
 
+## Guest order navigation and expired cancellations
+
+`/orders` shows paginated order buttons (eight per page). Selecting a button opens the quantity, bold total, expected payer and current status, with Back navigation. Pending orders keep their payment actions; expired orders offer payment review or **Void order**. Voiding requires a second confirmation stating that the guest has not paid.
+
+Guests can void only their own expired orders. The ledger checks ownership and current status inside one write transaction, retains the order/ticket/audit history as `cancelled`, and blocks old payment/review buttons from reopening it. Paid, pending and review orders cannot be guest-voided. The existing staff `/void` command remains separate. No refund is performed. Repeated confirmations are idempotent.
+
+The promoter seed already includes `DHRUVFREE` and `DHRUV10`; startup does not duplicate them. Existing campaign cutoff and discount-phase rules still apply.
+
+Regression checks: `python -m unittest -v test_order_controls.py test_campaign.py`, plus the scripts in `tests/`.
+
 Public Telegram bookings with PayNow and **manual verification in the receiving bank account**. No TEST_USER_IDS setting. This version is separate from the earlier prototype; start `app.py`, not the parent `bot.py`.
 
 Confirmed configuration: event 28 November 2026, early bird S$25 until 100 tickets have been approved across all sources, then General S$30; event-day walk-in S$35, maximum 230 tickets. One to ten tickets per order. The approval limit replaces the old calendar-based early-bird cutoff. See [PROMOTIONS.md](PROMOTIONS.md) for campaign rules and codes. Price values are defined in the ledger's `sales_offer()`; changing price env vars alone does not change them.
@@ -84,4 +94,5 @@ SQLite remains the ticket authority. The Site temporarily holds authenticated re
 The bot stores each scanner result transactionally with entry so a response lost during a connection interruption can be recovered with the same request ID. Concurrent scans can admit a ticket only once. Expired queued scans cannot cause delayed admissions. No offline admissions, automatic refunds, payment approvals, or drink redemptions are added by the scanner.
 
 Tests: `python tests/test_storage.py`, `python tests/test_payment_match.py`, `python tests/test_door.py`, `python tests/test_promoter_discount.py`, and `python -m unittest -v test_campaign.py` (temporary fictional ledgers and fake Telegram transports only).
+
 
