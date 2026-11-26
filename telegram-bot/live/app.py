@@ -384,8 +384,10 @@ async def promoters_cmd(u,c):
     if not await staff(u):return
     stats=ledger.promoter_stats()
     campaign=ledger.campaign()
+    with ledger.db() as db:
+        attendance=db.execute("SELECT COALESCE(SUM(CASE WHEN status='paid' THEN quantity ELSE 0 END),0), COALESCE(SUM(CASE WHEN status='void' THEN quantity ELSE 0 END),0) FROM orders").fetchone()
     state='FREE codes active' if campaign['free_open'] else ('10% codes active' if campaign['discount_open'] else '10% codes manually paused')
-    await say(u,f"Campaign: {state}\nApproved tickets: {campaign['approved']}/100\nFirst-100 places remaining: {campaign['remaining']}\nFree drinks awarded: {campaign['drinks_granted']}\nPromoter counts (ticket quantities):\n"+'\n'.join(
+    await say(u,f"Campaign: {state}\nValid paid tickets: {attendance[0]}\nVoided tickets: {attendance[1]}\nHistorical campaign approvals: {campaign['approved']} (first-100 cutoff)\nFirst-100 places remaining: {campaign['remaining']}\nFree drinks awarded: {campaign['drinks_granted']}\nPromoter counts (ticket quantities):\n"+'\n'.join(
         f"{p['name']} · {p['code']}FREE / {p['code']}10: {p['booked']} booked, {p['paid']} paid, {p['checked_in']} checked in"
         for p in stats))
 async def approve(u,c):
