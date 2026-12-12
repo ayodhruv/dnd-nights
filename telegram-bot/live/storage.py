@@ -67,10 +67,10 @@ class Ledger:
             if 'discount_percent' not in {r['name'] for r in db.execute('PRAGMA table_info(promoters)')}:
                 db.execute('ALTER TABLE promoters ADD COLUMN discount_percent INTEGER NOT NULL DEFAULT 0')
             # Older codes remain in the ledger for historical orders, but cannot start new discounted bookings.
-            for code,name in (('DND-ADEEP','Adeep'),('DND-NIRBHAY','Nirbhay')):
+            for code,name in ((('DND-ADEEP','Adeep'),('DND-NIRBHAY','Nirbhay')) if event_id == 'DND26' else ()): 
                 db.execute('INSERT OR IGNORE INTO promoters(code,name,created_at) VALUES(?,?,?)',(code,name,now().isoformat()))
             # Keep historical NAME20 rows and orders; only FREE/10 codes accept new bookings.
-            for stem,name in PROMOTERS:
+            for stem,name in (PROMOTERS if event_id == 'DND26' else ()): 
                 for suffix,discount in (('FREE',0),('10',10)):
                     db.execute('INSERT OR IGNORE INTO promoters(code,name,created_at,discount_percent) VALUES(?,?,?,?)',
                                (stem+suffix,name,now().isoformat(),discount))
