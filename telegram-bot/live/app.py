@@ -25,6 +25,12 @@ logging.getLogger('httpx').setLevel(logging.WARNING)
 logging.getLogger('httpcore').setLevel(logging.WARNING)
 ADMINS={int(v.strip()) for v in os.getenv('ADMIN_USER_IDS','').split(',') if v.strip().isdigit()}
 DATA=Path(os.getenv('DATA_DIR',str(ROOT/'data')))
+EVENT_ID=os.getenv('EVENT_ID','DND27JAN').strip().upper()
+EVENT_DATE=date.fromisoformat(os.getenv('EVENT_DATE','2027-01-09'))
+EVENT_DATE_LABEL=os.getenv('EVENT_DATE_LABEL','Saturday, 9 January 2027')
+EVENT_TIME_LABEL=os.getenv('EVENT_TIME_LABEL','6:00–11:00pm')
+EVENT_VENUE_LABEL=os.getenv('EVENT_VENUE_LABEL','Venue to be announced')
+EVENT_ADDRESS_LABEL=os.getenv('EVENT_ADDRESS_LABEL','Singapore')
 ledger=None
 BOT_USERNAME=''
 
@@ -71,7 +77,7 @@ def payment_image(total_cents):
 
 def opened():return os.getenv('SALES_OPEN','false').lower()=='true'
 def offer():
-    today=now().date();event=date.fromisoformat(os.getenv('EVENT_DATE','2026-11-28'))
+    today=now().date();event=EVENT_DATE
     return ledger.sales_offer(today,event)
 def promo_copy():
     return ('Have a promoter’s free-drink code? Choose Promoter during booking. Only tickets among the first 100 approved qualify for a free drink.\n\n'
@@ -138,13 +144,13 @@ async def start(u,c):
     if not await private(u):return
     if c.args and c.args[0].startswith('check_'):
         return await check_token(u,c.args[0][6:])
-    await say(u,'Welcome to DND Nights!\nSaturday, 28 November 2026 · Singapore\n\nChoose an option below:',keys(('Book tickets','buy'),('My orders','orders'),('Date & location','event'),('Prices','prices'),('Terms & conditions','terms'),('Help','help')))
+    await say(u,f'Welcome to DND Nights!\n{EVENT_DATE_LABEL} · Singapore\n\nChoose an option below:',keys(('Book tickets','buy'),('My orders','orders'),('Date & location','event'),('Prices','prices'),('Terms & conditions','terms'),('Help','help')))
 async def event_cmd(u,c):
-    if await private(u):await say(u,'DND Nights\nSaturday, 28 November 2026 · 6:30–10:30pm\nSkyfall Rooftop Restrobar\n50 Telok Blangah Road, Singapore\n\nUse /buy to book.',keys(('Book tickets','buy'),('Main menu','menu')))
+    if await private(u):await say(u,f'DND Nights\n{EVENT_DATE_LABEL} · {EVENT_TIME_LABEL}\n{EVENT_VENUE_LABEL}\n{EVENT_ADDRESS_LABEL}\n\nUse /buy to book.',keys(('Book tickets','buy'),('Main menu','menu')))
 async def prices_cmd(u,c):
     if not await private(u):return
     current=offer()
-    await say(u,'Prices per guest:\nEarly bird: S$25 until 100 tickets have been approved.\nGeneral: S$30 after the first 100 approvals.\nWalk-in: S$35 on 28 November, subject to availability.\n\n'
+    await say(u,f'Prices per guest:\nEarly bird: S$25 until 100 tickets have been approved.\nGeneral: S$30 after the first 100 approvals.\nWalk-in: S$35 on {EVENT_DATE_LABEL}, subject to availability.\n\n'
               +promo_copy()
               +(f'Current offer: {current[0]} · S${current[1]} per guest.' if current else 'Sales have ended.'),keys(('Book tickets','buy'),('Main menu','menu')))
 async def terms_cmd(u,c):
@@ -350,7 +356,7 @@ def render_ticket(t):
     canvas=Image.new('RGB',(max(620,qr.width+80),qr.height+255),'white');canvas.paste(qr,((canvas.width-qr.width)//2,90))
     dr=ImageDraw.Draw(canvas);font=ImageFont.load_default(size=22)
     dr.text((24,20),f"DND Nights | Ticket #{t['label']:03d}",font=font,fill='black')
-    dr.text((24,qr.height+110),'28 November 2026 | One guest, one entry',font=ImageFont.load_default(size=19),fill='black')
+    dr.text((24,qr.height+110),f'{EVENT_DATE_LABEL} | One guest, one entry',font=ImageFont.load_default(size=19),fill='black')
     dr.text((24,qr.height+145),f"Order: {t['serial']}",font=ImageFont.load_default(size=18),fill='black')
     dr.text((24,qr.height+180),'Keep this QR private. Staff scan at entry.',font=ImageFont.load_default(size=18),fill='black')
     if t['free_drink']:
@@ -468,7 +474,7 @@ async def backup_cmd(u,c):
     with tempfile.TemporaryDirectory() as tmp:
         p=Path(tmp)/'backup.sqlite3';ledger.backup(p);buf.write(p.read_bytes())
     buf.seek(0)
-    await u.effective_chat.send_document(document=buf,filename=f'dnd-live-backup-{now():%Y%m%d-%H%M%S}.sqlite3',caption='Private live backup: guest details and active ticket secrets. Store privately; never put on GitHub.')
+    await u.effective_chat.send_document(document=buf,filename=f'{EVENT_ID.lower()}-backup-{now():%Y%m%d-%H%M%S}.sqlite3',caption='Private live backup: guest details and active ticket secrets. Store privately; never put on GitHub.')
 async def scanner_cmd(u,c):
     if not await private(u):return
     if not ledger.door_authorized(u.effective_user.id,ADMINS):
@@ -519,7 +525,7 @@ async def maintenance(app):
                 except Exception:print('Ticket delivery retry pending.',flush=True)
             day=now().date()
             if day!=last_backup:
-                folder=DATA/'backups';folder.mkdir(exist_ok=True)
+                folder=DATA/'backups'/EVENT_ID;folder.mkdir(parents=True,exist_ok=True)
                 ledger.backup(folder/f'dnd-{day}.sqlite3');last_backup=day
                 for old in sorted(folder.glob('dnd-*.sqlite3'))[:-7]:old.unlink()
         except Exception:print('Maintenance failed; inspect storage and /review.',flush=True)
@@ -560,7 +566,9 @@ if __name__=='__main__':
     if opened() and not os.getenv('PAYNOW_RECIPIENT_NAME','').strip():raise SystemExit('Set verified PAYNOW_RECIPIENT_NAME before opening sales.')
     try:payment_image(2500)
     except (ValueError,OSError):raise SystemExit('Add valid private PAYNOW_QR_PAYLOAD in Render.')
-    ledger=Ledger(DATA/'dnd-live.sqlite3',int(os.getenv('EVENT_CAPACITY','230')),os.getenv('EVENT_ID','DND26'))
+    if not re.fullmatch(r'[A-Z0-9_-]{3,32}',EVENT_ID):raise SystemExit('EVENT_ID must be 3–32 uppercase letters, numbers, hyphens or underscores.')
+    db_name='dnd-live.sqlite3' if EVENT_ID=='DND26' else f'dnd-{EVENT_ID.lower()}.sqlite3'
+    ledger=Ledger(DATA/db_name,int(os.getenv('EVENT_CAPACITY','230')),EVENT_ID)
     app=Application.builder().token(token).concurrent_updates(False).post_init(setup).post_stop(shutdown).build()
     for cmd,fn in [('start',start),('buy',buy),('orders',orders),('event',event_cmd),('prices',prices_cmd),('terms',terms_cmd),('tickets',tickets),('cancel',cancel),('help',help_cmd),('payer',payer_cmd),('whoami',whoami),('review',review),('approve',approve),('resend',resend),('addpromoter',add_promoter_cmd),('promoters',promoters_cmd),('promodiscounts',promoter_discounts_cmd),('check',check),('reject',resolve),('void',resolve),('reply',reply),('backup',backup_cmd),('scanner',scanner_cmd),('grantdoor',grant_door_cmd),('revokedoor',revoke_door_cmd),('doorstaff',door_staff_cmd)]:app.add_handler(CommandHandler(cmd,fn))
     app.add_handler(CallbackQueryHandler(click))
