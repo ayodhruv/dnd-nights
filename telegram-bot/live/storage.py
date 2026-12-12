@@ -26,8 +26,9 @@ PROMOTERS=(('ADEEP','Adeep'),('NIRBHAY','Nirbhay'),('ISHWAR','Ishwar'),
 PROMO_LIMIT=100
 
 class Ledger:
-    def __init__(self, path, capacity=230, event_id='DND26', hold_minutes=30):
+    def __init__(self, path, capacity=230, event_id='DND26', hold_minutes=30, early_bird_cutoff=None):
         self.path, self.capacity, self.event_id, self.hold_minutes = str(path), capacity, event_id, hold_minutes
+        self.early_bird_cutoff=early_bird_cutoff
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._backup_before_campaign()
         with self.db() as db:
@@ -116,10 +117,12 @@ class Ledger:
             return dict(approved=count,remaining=max(0,PROMO_LIMIT-count),free_open=count<PROMO_LIMIT,
                         discount_open=count>=PROMO_LIMIT and self._promoter_discounts_enabled(db),
                         drinks_granted=db.execute('SELECT COUNT(*) FROM drink_benefits').fetchone()[0])
-    def sales_offer(self,today,event):
+    def sales_offer(self,today,event,early_bird_end=None):
         if today>event:return None
         if today==event:return 'Walk-in',35
         with self.db() as db:
+            if early_bird_end is not None:
+                return ('Early bird',25) if today<early_bird_end else ('General',30)
             return ('Early bird',25) if self._approved_count(db)<PROMO_LIMIT else ('General',30)
     @staticmethod
     def _promoter(db,code):
@@ -131,7 +134,8 @@ class Ledger:
     def _quote(self,db,code,expected_offer):
         tier,base=expected_offer
         count=self._approved_count(db)
-        if tier=='Early bird' and count>=PROMO_LIMIT:
+        if tier=='Early bird' and ((self.early_bird_cutoff is None and count>=PROMO_LIMIT) or
+                                  (self.early_bird_cutoff is not None and now().date()>=self.early_bird_cutoff)):
             raise ValueError('Early bird has ended. New bookings are at the general price. Please restart with /buy; existing orders keep their quoted total.')
         result=dict(price_cents=base*100,discount_percent=0,promotion=None)
         if not code:return result

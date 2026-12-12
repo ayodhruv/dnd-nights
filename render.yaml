@@ -33,10 +33,12 @@ services:
       - key: EVENT_TERMS
         sync: false
       - key: EVENT_CAPACITY
-        value: "230"
+        value: "500"
+      - key: EVENT_DB_NAME
+        value: dnd-january-2027.sqlite3
       - key: EVENT_ID
-        value: DND26
+        value: DND27JAN
       - key: EVENT_DATE
-        value: "2026-11-28"
+        value: "2027-01-09"
       - key: EARLY_BIRD_CUTOFF
-        value: "2026-11-14"
+        value: "2027-01-01"

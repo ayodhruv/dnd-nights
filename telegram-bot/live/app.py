@@ -71,8 +71,9 @@ def payment_image(total_cents):
 
 def opened():return os.getenv('SALES_OPEN','false').lower()=='true'
 def offer():
-    today=now().date();event=date.fromisoformat(os.getenv('EVENT_DATE','2026-11-28'))
-    return ledger.sales_offer(today,event)
+    today=now().date();event=date.fromisoformat(os.getenv('EVENT_DATE','2027-01-09'))
+    cutoff=date.fromisoformat(os.getenv('EARLY_BIRD_CUTOFF','2027-01-01'))
+    return ledger.sales_offer(today,event,cutoff)
 def promo_copy():
     return ('Have a promoter’s free-drink code? Choose Promoter during booking. Only tickets among the first 100 approved qualify for a free drink.\n\n'
             if ledger.campaign()['free_open'] else 'If a promoter referred you, choose Promoter during booking.\n\n')
@@ -138,13 +139,13 @@ async def start(u,c):
     if not await private(u):return
     if c.args and c.args[0].startswith('check_'):
         return await check_token(u,c.args[0][6:])
-    await say(u,'Welcome to DND Nights!\nSaturday, 28 November 2026 · Singapore\n\nChoose an option below:',keys(('Book tickets','buy'),('My orders','orders'),('Date & location','event'),('Prices','prices'),('Terms & conditions','terms'),('Help','help')))
+    await say(u,'Welcome to DND Nights!\nSaturday, 9 January 2027 · Venue to be announced\n\nChoose an option below:',keys(('Book tickets','buy'),('My orders','orders'),('Date & location','event'),('Prices','prices'),('Terms & conditions','terms'),('Help','help')))
 async def event_cmd(u,c):
-    if await private(u):await say(u,'DND Nights\nSaturday, 28 November 2026 · 6:30–10:30pm\nSkyfall Rooftop Restrobar\n50 Telok Blangah Road, Singapore\n\nUse /buy to book.',keys(('Book tickets','buy'),('Main menu','menu')))
+    if await private(u):await say(u,'DND Nights\nSaturday, 9 January 2027 · 6–11pm\nVenue to be announced\n\n'+('Bookings are open.' if opened() else 'Bookings are not open yet.'),keys(('Book tickets','buy'),('Main menu','menu')))
 async def prices_cmd(u,c):
     if not await private(u):return
     current=offer()
-    await say(u,'Prices per guest:\nEarly bird: S$25 until 100 tickets have been approved.\nGeneral: S$30 after the first 100 approvals.\nWalk-in: S$35 on 28 November, subject to availability.\n\n'
+    await say(u,'Prices per guest:\nEarly bird: S$25 through 31 December.\nGeneral: S$30 from 1 January.\nWalk-in: S$35 on 9 January, subject to availability.\n\n'
               +promo_copy()
               +(f'Current offer: {current[0]} · S${current[1]} per guest.' if current else 'Sales have ended.'),keys(('Book tickets','buy'),('Main menu','menu')))
 async def terms_cmd(u,c):
@@ -350,7 +351,7 @@ def render_ticket(t):
     canvas=Image.new('RGB',(max(620,qr.width+80),qr.height+255),'white');canvas.paste(qr,((canvas.width-qr.width)//2,90))
     dr=ImageDraw.Draw(canvas);font=ImageFont.load_default(size=22)
     dr.text((24,20),f"DND Nights | Ticket #{t['label']:03d}",font=font,fill='black')
-    dr.text((24,qr.height+110),'28 November 2026 | One guest, one entry',font=ImageFont.load_default(size=19),fill='black')
+    dr.text((24,qr.height+110),'9 January 2027 | One guest, one entry',font=ImageFont.load_default(size=19),fill='black')
     dr.text((24,qr.height+145),f"Order: {t['serial']}",font=ImageFont.load_default(size=18),fill='black')
     dr.text((24,qr.height+180),'Keep this QR private. Staff scan at entry.',font=ImageFont.load_default(size=18),fill='black')
     if t['free_drink']:
@@ -558,9 +559,12 @@ if __name__=='__main__':
     token=os.getenv('TELEGRAM_BOT_TOKEN','').strip()
     if not token or not ADMINS:raise SystemExit('Set TELEGRAM_BOT_TOKEN and ADMIN_USER_IDS in the hosting environment.')
     if opened() and not os.getenv('PAYNOW_RECIPIENT_NAME','').strip():raise SystemExit('Set verified PAYNOW_RECIPIENT_NAME before opening sales.')
-    try:payment_image(2500)
-    except (ValueError,OSError):raise SystemExit('Add valid private PAYNOW_QR_PAYLOAD in Render.')
-    ledger=Ledger(DATA/'dnd-live.sqlite3',int(os.getenv('EVENT_CAPACITY','230')),os.getenv('EVENT_ID','DND26'))
+    if opened() and not os.getenv('EVENT_CAPACITY','').isdigit():raise SystemExit('Confirm EVENT_CAPACITY before opening sales.')
+    if opened():
+        try:payment_image(2500)
+        except (ValueError,OSError):raise SystemExit('Add a verified receiving PayNow QR before opening sales.')
+    ledger=Ledger(DATA/os.getenv('EVENT_DB_NAME','dnd-january-2027.sqlite3'),int(os.getenv('EVENT_CAPACITY','500')),os.getenv('EVENT_ID','DND27JAN'),
+                  early_bird_cutoff=date.fromisoformat(os.getenv('EARLY_BIRD_CUTOFF','2027-01-01')))
     app=Application.builder().token(token).concurrent_updates(False).post_init(setup).post_stop(shutdown).build()
     for cmd,fn in [('start',start),('buy',buy),('orders',orders),('event',event_cmd),('prices',prices_cmd),('terms',terms_cmd),('tickets',tickets),('cancel',cancel),('help',help_cmd),('payer',payer_cmd),('whoami',whoami),('review',review),('approve',approve),('resend',resend),('addpromoter',add_promoter_cmd),('promoters',promoters_cmd),('promodiscounts',promoter_discounts_cmd),('check',check),('reject',resolve),('void',resolve),('reply',reply),('backup',backup_cmd),('scanner',scanner_cmd),('grantdoor',grant_door_cmd),('revokedoor',revoke_door_cmd),('doorstaff',door_staff_cmd)]:app.add_handler(CommandHandler(cmd,fn))
     app.add_handler(CallbackQueryHandler(click))

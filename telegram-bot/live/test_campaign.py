@@ -18,6 +18,26 @@ from storage import Ledger, PROMOTERS, now
 
 EVENT=date(2026,11,28)
 
+class JanuaryPricingTests(unittest.TestCase):
+    def test_calendar_cutoff_does_not_consume_first_100_promotion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger=Ledger(Path(tmp)/'january.sqlite3',500,'DND27JAN',early_bird_cutoff=date(2027,1,1))
+            event=date(2027,1,9)
+            cutoff=date(2027,1,1)
+            self.assertEqual(ledger.sales_offer(date(2026,12,31),event,cutoff),('Early bird',25))
+            with ledger.db() as db:
+                db.execute("INSERT OR REPLACE INTO meta VALUES('promoter_discounts_enabled','true')")
+                for i in range(100):
+                    serial=f'TEST-{i}'
+                    db.execute("INSERT INTO orders(serial,user_id,day,seq,details,quantity,total_cents,status,created_at,expires_at) VALUES(?,?,?, ?,?,?,?,'paid',?,?)",(serial,i,'2026-12-12',i,'{}',1,2500,'2026-12-12','2026-12-12'))
+                    db.execute('INSERT INTO payments(reference,serial,amount_cents,admin_id,created_at) VALUES(?,?,?,?,?)',(f'R-{i}',serial,2500,1,'2026-12-12'))
+            self.assertEqual(ledger.sales_offer(date(2026,12,31),event,cutoff),('Early bird',25))
+            self.assertEqual(ledger.sales_offer(date(2027,1,1),event,cutoff),('General',30))
+            self.assertEqual(ledger.sales_offer(event,event,cutoff),('Walk-in',35))
+            self.assertEqual(ledger.quote(None,('Early bird',25))['price_cents'],2500)
+            self.assertFalse(ledger.campaign()['free_open'])
+            with self.assertRaises(ValueError):ledger.quote('AUSTINFREE',('Early bird',25))
+
 class CampaignFixture(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
