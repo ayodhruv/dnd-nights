@@ -9,7 +9,7 @@ from storage import Ledger,now
 
 def booking(ledger,user):
     ledger.save(user,'confirm',{'name':'Test Booker','contact':'@test','source':'Friend',
-                                'tier':'Early bird','price':25,'quantity':1})
+                                'tier':'Early bird','price':25,'quantity':1,'guest_ages':[21]})
     row=ledger.create(user,('Early bird',25))
     ledger.submit(row['serial'],user)
     return row['serial']

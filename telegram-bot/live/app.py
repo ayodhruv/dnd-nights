@@ -71,7 +71,7 @@ def payment_image(total_cents):
 
 def opened():return os.getenv('SALES_OPEN','false').lower()=='true'
 def offer():
-    today=now().date();event=date.fromisoformat(os.getenv('EVENT_DATE','2027-01-09'))
+    today=now().date();event=date.fromisoformat(os.getenv('EVENT_DATE','2027-01-16'))
     cutoff=date.fromisoformat(os.getenv('EARLY_BIRD_CUTOFF','2027-01-01'))
     return ledger.sales_offer(today,event,cutoff)
 def promo_copy():
@@ -98,7 +98,10 @@ async def booking_question(u,state):
     if state=='source':return await say(u,'Question 3 of 4: Where did you hear about us?',source_keys())
     if state=='promoter_code':
         return await say(u,'Enter the exact code your promoter gave you. Capitalisation does not matter. No code? Tap ← Back to choose another source.',back_keys(state))
-    if state=='quantity':return await say(u,'Question 4 of 4: How many tickets? Choose 1–10.',quantity_keys())
+    if state=='quantity':return await say(u,'Question 4 of 5: How many tickets? Choose 1–10.',quantity_keys())
+    if state=='ages':
+        _,draft=ledger.draft(u.effective_user.id)
+        return await say(u,f"Question 5 of 5: Enter the age of guest {len(draft['guest_ages'])+1} of {draft['quantity']} (in years).",back_keys(state))
 async def say(u,text,markup=None,parse_mode=None):await u.effective_chat.send_message(text,reply_markup=markup,parse_mode=parse_mode)
 async def private(u):return bool(u.effective_chat and u.effective_chat.type=='private')
 async def staff(u):
@@ -139,13 +142,13 @@ async def start(u,c):
     if not await private(u):return
     if c.args and c.args[0].startswith('check_'):
         return await check_token(u,c.args[0][6:])
-    await say(u,'Welcome to DND Nights!\nSaturday, 9 January 2027 · Venue to be announced\n\nChoose an option below:',keys(('Book tickets','buy'),('My orders','orders'),('Date & location','event'),('Prices','prices'),('Terms & conditions','terms'),('Help','help')))
+    await say(u,'Welcome to DND Nights!\nSaturday, 16 January 2027 · Venue to be announced\n\nChoose an option below:',keys(('Book tickets','buy'),('My orders','orders'),('Date & location','event'),('Prices','prices'),('Terms & conditions','terms'),('Help','help')))
 async def event_cmd(u,c):
-    if await private(u):await say(u,'DND Nights\nSaturday, 9 January 2027 · 6–11pm\nVenue to be announced\n\n'+('Bookings are open.' if opened() else 'Bookings are not open yet.'),keys(('Book tickets','buy'),('Main menu','menu')))
+    if await private(u):await say(u,'DND Nights\nSaturday, 16 January 2027 · 6–11pm\nVenue to be announced\n\n'+('Bookings are open.' if opened() else 'Bookings are not open yet.'),keys(('Book tickets','buy'),('Main menu','menu')))
 async def prices_cmd(u,c):
     if not await private(u):return
     current=offer()
-    await say(u,'Prices per guest:\nEarly bird: S$25 through 31 December.\nGeneral: S$30 from 1 January.\nWalk-in: S$35 on 9 January, subject to availability.\n\n'
+    await say(u,'Prices per guest:\nEarly bird: S$25 through 31 December.\nGeneral: S$30 from 1 January.\nWalk-in: S$35 on 16 January, subject to availability.\n\n'
               +promo_copy()
               +(f'Current offer: {current[0]} · S${current[1]} per guest.' if current else 'Sales have ended.'),keys(('Book tickets','buy'),('Main menu','menu')))
 async def terms_cmd(u,c):
@@ -158,7 +161,7 @@ async def terms_cmd(u,c):
               'Free-drink codes do not reduce the ticket price. Only eligible tickets within the first 100 approved tickets qualify; '
               'the limit is shared across all promoters and includes tickets bought without a code. Eligibility follows staff approval order, '
               'not booking time or tapping I have paid. Group bookings may qualify only in part. Each awarded drink can be redeemed once. Offers cannot be combined. '
-              'We store the name, contact and Telegram ID supplied for booking, payment support and admission.',
+              'We store the name, contact, Telegram ID and each guest’s age supplied for booking, payment support, admission and aggregate age demographics. Existing bookings are not asked to provide ages retroactively.',
               keys(('Book tickets','buy'),('Main menu','menu')))
 async def buy(u,c):
     if not await private(u):return
@@ -276,12 +279,14 @@ async def click(u,c):
             tier,price=offer();ledger.save(user,'name',dict(tier=tier,price_cents=price*100))
             return await booking_question(u,'name')
         if key.startswith('back:'):
-            if key[5:]!=state or state not in ('name','contact','source','promoter_code','quantity','confirm'):
+            if key[5:]!=state or state not in ('name','contact','source','promoter_code','quantity','ages','confirm'):
                 return await say(u,'That Back button belongs to an earlier step. Use the buttons on the latest question, or /buy to restart.')
             if state=='name':return await buy(u,c)
             target={'contact':'name','source':'contact','promoter_code':'source',
                     'quantity':'promoter_code' if d.get('source')=='Promoter' else 'source',
-                    'confirm':'quantity'}[state]
+                    'ages':'quantity','confirm':'ages'}[state]
+            if state=='ages':d.pop('guest_ages',None)
+            if state=='confirm':d['guest_ages']=d['guest_ages'][:-1]
             ledger.save(user,target,d)
             return await booking_question(u,target)
         if key.startswith('source:') and state=='source':
@@ -299,10 +304,8 @@ async def click(u,c):
             return await booking_question(u,'quantity')
         if key.startswith('qty:') and state=='quantity' and key[4:].isdigit() and 1<=int(key[4:])<=10:
             refresh_quote(d,offer())
-            d['quantity']=int(key[4:]);ledger.save(user,'confirm',d)
-            referral=f"\nPromoter: {d['promoter_code']}" if d.get('promoter_code') else ''
-            discount=f"\nPromoter discount: {d['discount_percent']}% (S${d['price_cents']/100:.2f} per ticket)" if d.get('discount_percent') else ''
-            return await say(u,f"Please confirm:\nName: {d['name']}\nContact: {d['contact']}\nSource: {d['source']}{referral}\nOffer: {d['tier']}{discount}\nQuantity: {d['quantity']}\nTotal: S${d['price_cents']*d['quantity']/100:.2f}{drink_note(d)}\n\nConfirm to reserve tickets for 30 minutes and receive payment instructions.",confirmation_keys())
+            d['quantity']=int(key[4:]);d['guest_ages']=[];ledger.save(user,'ages',d)
+            return await booking_question(u,'ages')
         if key=='confirm' and state=='confirm':
             if not opened() or not offer():return await say(u,'Sales are closed.')
             r=ledger.create(user,offer());await q.edit_message_reply_markup(reply_markup=None)
@@ -334,6 +337,15 @@ async def answer(u,c):
         discount_note='10% off' if d['discount_percent'] else 'Free-drink request recorded; eligibility is confirmed on approval'
         return await say(u,f"Code accepted: {d['promoter_code']}. {discount_note} — S${d['price_cents']/100:.2f} per ticket. How many tickets? Choose 1–10.",quantity_keys())
     if state=='quantity':return await say(u,'Please choose how many tickets (1–10) using a button:',quantity_keys())
+    if state=='ages':
+        if not re.fullmatch(r'\d{1,3}',text) or not 1<=int(text)<=120:return await say(u,'Enter an age in whole years from 1 to 120.',back_keys(state))
+        d['guest_ages'].append(int(text))
+        if len(d['guest_ages'])<d['quantity']:
+            ledger.save(user,'ages',d);return await booking_question(u,'ages')
+        ledger.save(user,'confirm',d)
+        referral=f"\nPromoter: {d['promoter_code']}" if d.get('promoter_code') else ''
+        discount=f"\nPromoter discount: {d['discount_percent']}% (S${d['price_cents']/100:.2f} per ticket)" if d.get('discount_percent') else ''
+        return await say(u,f"Please confirm:\nName: {d['name']}\nContact: {d['contact']}\nSource: {d['source']}{referral}\nOffer: {d['tier']}{discount}\nQuantity: {d['quantity']}\nGuest ages: {', '.join(map(str,d['guest_ages']))}\nTotal: S${d['price_cents']*d['quantity']/100:.2f}{drink_note(d)}\n\nConfirm to reserve tickets for 30 minutes and receive payment instructions.",confirmation_keys())
     if state=='confirm':return await say(u,'Please use a button to confirm, go back, restart, or cancel:',confirmation_keys())
     await say(u,'Use /buy to book, /orders for your bookings, or /help for assistance.')
 async def review(u,c):
@@ -351,7 +363,7 @@ def render_ticket(t):
     canvas=Image.new('RGB',(max(620,qr.width+80),qr.height+255),'white');canvas.paste(qr,((canvas.width-qr.width)//2,90))
     dr=ImageDraw.Draw(canvas);font=ImageFont.load_default(size=22)
     dr.text((24,20),f"DND Nights | Ticket #{t['label']:03d}",font=font,fill='black')
-    dr.text((24,qr.height+110),'9 January 2027 | One guest, one entry',font=ImageFont.load_default(size=19),fill='black')
+    dr.text((24,qr.height+110),'16 January 2027 | One guest, one entry',font=ImageFont.load_default(size=19),fill='black')
     dr.text((24,qr.height+145),f"Order: {t['serial']}",font=ImageFont.load_default(size=18),fill='black')
     dr.text((24,qr.height+180),'Keep this QR private. Staff scan at entry.',font=ImageFont.load_default(size=18),fill='black')
     if t['free_drink']:

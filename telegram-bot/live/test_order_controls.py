@@ -24,7 +24,7 @@ class OrderControlTests(unittest.TestCase):
         self.patcher.stop();self.tmp.cleanup()
     def booking(self,user=11,expired=True):
         self.ledger.save(user,'confirm',dict(name='Guest Name',contact='@guest',source='Friend',
-                                           quantity=1,tier='Early bird',price_cents=2500))
+                                           quantity=1,guest_ages=[21],tier='Early bird',price_cents=2500))
         r=self.ledger.create(user,('Early bird',25))
         if expired:
             with self.ledger.db() as db:
