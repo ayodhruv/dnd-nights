@@ -39,6 +39,6 @@ services:
       - key: EVENT_ID
         value: DND27JAN
       - key: EVENT_DATE
-        value: "2027-01-09"
+        value: "2027-01-16"
       - key: EARLY_BIRD_CUTOFF
         value: "2027-01-01"

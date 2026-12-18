@@ -12,7 +12,7 @@ from storage import Ledger
 def booking(ledger,user,offer,code=None,unit_price=None):
     tier,base=offer
     details={'name':'Test Guest','contact':'@test','source':'Promoter' if code else 'Friend',
-             'tier':tier,'price':base if unit_price is None else unit_price,'quantity':2}
+             'tier':tier,'price':base if unit_price is None else unit_price,'quantity':2,'guest_ages':[21,21]}
     if code:details['promoter_code']=code
     ledger.save(user,'confirm',details)
     return ledger.create(user,offer)

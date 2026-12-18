@@ -162,6 +162,9 @@ class Ledger:
             tier,base_price=expected_offer
             if d['tier']!=tier:raise ValueError('The offer changed. Please start again with /buy.')
             if type(qty) is not int or not 1<=qty<=10:raise ValueError('Choose 1 to 10 tickets.')
+            ages=d.get('guest_ages')
+            if not isinstance(ages,list) or len(ages)!=qty or any(type(age) is not int or not 1<=age<=120 for age in ages):
+                raise ValueError('Please restart with /buy and enter an age for each guest.')
             if d.get('source')=='Promoter':
                 if not d.get('promoter_code'):raise ValueError('Enter a valid promoter code or go back and choose another source.')
             elif d.get('promoter_code'):

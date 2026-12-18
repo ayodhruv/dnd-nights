@@ -4,8 +4,8 @@ from datetime import timedelta
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from storage import Ledger,now
-D=dict(tier='Early bird',price=25,name='Test Guest',contact='@test',source='Friend',quantity=2)
-def draft(l,u,qty=2):l.save(u,'confirm',{**D,'quantity':qty})
+D=dict(tier='Early bird',price=25,name='Test Guest',contact='@test',source='Friend',quantity=2,guest_ages=[21,21])
+def draft(l,u,qty=2):l.save(u,'confirm',{**D,'quantity':qty,'guest_ages':[21]*qty})
 with tempfile.TemporaryDirectory() as d:
  l=Ledger(d+'/live.db',capacity=4)
  draft(l,1);r=l.create(1,('Early bird',25));serial=r['serial']
@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory() as d:
  # A promoter booking uses ten seats, is attributed only when paid, and can be scanned once per ticket.
  l4=Ledger(d+'/promoter.db',capacity=10)
  assert l4.promoter('adeepfree')['name']=='Adeep'
- l4.save(1,'confirm',{**D,'source':'Promoter','promoter_code':'ADEEPFREE','price':25,'quantity':10})
+ l4.save(1,'confirm',{**D,'source':'Promoter','promoter_code':'ADEEPFREE','price':25,'quantity':10,'guest_ages':[21]*10})
  c=l4.create(1,('Early bird',25));assert len(l4.tickets(c['serial']))==10 and c['total_cents']==25000
  assert l4.promoter_stats()[0]['paid']==0
  l4.submit(c['serial'],1);l4.approve(c['serial'],'BANK-TEN',25000,99)

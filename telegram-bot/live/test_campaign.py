@@ -48,7 +48,7 @@ class CampaignFixture(unittest.TestCase):
     def booking(self,qty=1,code=None):
         self.user+=1
         offer=self.ledger.sales_offer(date(2026,10,30),EVENT)
-        d=dict(name=f'Guest {self.user}',contact='@guest',source='Promoter' if code else 'Friend',tier=offer[0],quantity=qty)
+        d=dict(name=f'Guest {self.user}',contact='@guest',source='Promoter' if code else 'Friend',tier=offer[0],quantity=qty,guest_ages=[21]*qty)
         d.update(self.ledger.quote(code,offer))
         self.ledger.save(self.user,'confirm',d)
         return self.ledger.create(self.user,offer)
@@ -120,7 +120,7 @@ class CampaignTests(CampaignFixture):
         self.assertEqual(approved['total_cents'],7500)
         self.assertEqual(json.loads(approved['details'])['free_drinks_awarded'],0)
     def test_old_confirmation_cannot_create_early_bird_after_cutoff(self):
-        d=dict(name='Draft Guest',contact='@draft',source='Friend',tier='Early bird',price_cents=2500,quantity=1)
+        d=dict(name='Draft Guest',contact='@draft',source='Friend',tier='Early bird',price_cents=2500,quantity=1,guest_ages=[21])
         self.ledger.save(555,'confirm',d)
         self.sold(100)
         with self.assertRaisesRegex(ValueError,'Early bird has ended'):self.ledger.create(555,('Early bird',25))
@@ -204,6 +204,8 @@ class GuestFlowTests(CampaignFixture):
         super().tearDown()
     def click(self,key):
         self.u.callback_query.data=key;asyncio.run(app.click(self.u,self.c))
+        if key.startswith('qty:'):
+            for _ in range(int(key[4:])):self.answer('21')
     def answer(self,text):
         self.u.message.text=text;asyncio.run(app.answer(self.u,self.c))
     def message(self):return self.chat.send_message.call_args.args[0]
@@ -222,9 +224,9 @@ class GuestFlowTests(CampaignFixture):
         self.sold(100)
         self.click('begin');self.answer('Arjun Mehta');self.answer('@arjun');self.click('source:Promoter');self.answer('austin10');self.click('qty:2')
         self.assertIn('S$54.00',self.message())
-        self.click('back:confirm');self.click('back:quantity');self.answer('AUSTIN10');self.click('qty:2')
+        self.click('back:confirm');self.click('back:ages');self.click('back:quantity');self.answer('AUSTIN10');self.click('qty:2')
         self.assertIn('S$54.00',self.message())
-        self.click('back:confirm');self.click('back:quantity');self.click('back:promoter_code');self.click('source:Other');self.click('qty:2')
+        self.click('back:confirm');self.click('back:ages');self.click('back:quantity');self.click('back:promoter_code');self.click('source:Other');self.click('qty:2')
         self.assertIn('S$60.00',self.message())
     def test_public_menus_never_advertise_name10(self):
         for count in [0,100]:
