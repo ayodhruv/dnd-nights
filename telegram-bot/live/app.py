@@ -158,9 +158,6 @@ async def terms_cmd(u,c):
               'Guest cancellations and change of plans are non-refundable. If the organiser cancels the event, ticket payments will be refunded. '
               'If the organiser reschedules, you may keep your ticket for the new date or request a refund. Contact /help with your order serial for those cases.\n\n'
               'Bookings depend on remaining capacity. Tickets are issued after a staff member confirms the incoming PayNow credit. '
-              'Free-drink codes do not reduce the ticket price. Only eligible tickets within the first 100 approved tickets qualify; '
-              'the limit is shared across all promoters and includes tickets bought without a code. Eligibility follows staff approval order, '
-              'not booking time or tapping I have paid. Group bookings may qualify only in part. Each awarded drink can be redeemed once. Offers cannot be combined. '
               'We store the name, contact, Telegram ID and each guest’s age supplied for booking, payment support, admission and aggregate age demographics. Existing bookings are not asked to provide ages retroactively.',
               keys(('Book tickets','buy'),('Main menu','menu')))
 async def buy(u,c):
