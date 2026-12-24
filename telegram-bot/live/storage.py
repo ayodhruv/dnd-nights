@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from decimal import Decimal
 from zoneinfo import ZoneInfo
+from wheel import WheelMixin, total_for
 
 TZ = ZoneInfo('Asia/Singapore')
 def now(): return datetime.now(TZ)
@@ -25,12 +26,14 @@ PROMOTERS=(('ADEEP','Adeep'),('NIRBHAY','Nirbhay'),('ISHWAR','Ishwar'),
            ('HREHAN','Hrehan'),('DHRUV','Dhruv'),('NIHEELA','Niheela'),('SACHIN','Sachin'),('DHEENA','Dheena'))
 PROMO_LIMIT=100
 
-class Ledger:
-    def __init__(self, path, capacity=230, event_id='DND26', hold_minutes=30, early_bird_cutoff=None):
+class Ledger(WheelMixin):
+    def __init__(self, path, capacity=230, event_id='DND26', hold_minutes=30, early_bird_cutoff=None, wheel_secret=None):
         self.path, self.capacity, self.event_id, self.hold_minutes = str(path), capacity, event_id, hold_minutes
         self.early_bird_cutoff=early_bird_cutoff
+        self.wheel_secret=wheel_secret
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._backup_before_campaign()
+        self._backup_before_wheel()
         with self.db() as db:
             db.executescript('''
               CREATE TABLE IF NOT EXISTS door_requests(id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,result TEXT NOT NULL);
@@ -59,6 +62,7 @@ class Ledger:
               CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,serial TEXT,action TEXT NOT NULL,
                 actor INTEGER NOT NULL,created_at TEXT NOT NULL,note TEXT NOT NULL DEFAULT '');
             ''')
+            self.init_wheel(db)
             existing = db.execute("SELECT value FROM meta WHERE key='event_id'").fetchone()
             if existing and existing[0] != event_id:
                 raise ValueError('This database belongs to a different event.')
@@ -88,6 +92,15 @@ class Ledger:
             if launched:return
             folder=path.parent/'backups';folder.mkdir(exist_ok=True,mode=0o700)
             target=folder/f'pre-promoter-launch-{now():%Y%m%d-%H%M%S-%f}.sqlite3'
+            with sqlite3.connect(target) as backup:source.backup(backup)
+            target.chmod(0o600)
+    def _backup_before_wheel(self):
+        path=Path(self.path)
+        if not path.exists():return
+        with sqlite3.connect(self.path) as source:
+            if source.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='wheel_spins'").fetchone():return
+            folder=path.parent/'backups';folder.mkdir(exist_ok=True,mode=0o700)
+            target=folder/f'pre-wheel-{now():%Y%m%d-%H%M%S-%f}.sqlite3'
             with sqlite3.connect(target) as backup:source.backup(backup)
             target.chmod(0o600)
     def db(self):
@@ -165,15 +178,23 @@ class Ledger:
             ages=d.get('guest_ages')
             if not isinstance(ages,list) or len(ages)!=qty or any(type(age) is not int or not 1<=age<=120 for age in ages):
                 raise ValueError('Please restart with /buy and enter an age for each guest.')
+            if d.get('wheel_code') and (d.get('promoter_code') or d.get('source')!='Wheel'):
+                raise ValueError('Wheel codes cannot be combined with promoter codes.')
+            if d.get('source')=='Wheel' and not d.get('wheel_code'):
+                raise ValueError('Enter a valid wheel code or restart with /buy.')
             if d.get('source')=='Promoter':
                 if not d.get('promoter_code'):raise ValueError('Enter a valid promoter code or go back and choose another source.')
             elif d.get('promoter_code'):
                 raise ValueError('Please start again with /buy to choose your referral source.')
-            quote=self._quote(db,d.get('promoter_code'),expected_offer)
+            quote=(self._wheel_quote(db,user,d['wheel_code'],expected_offer,now()) if d.get('wheel_code')
+                   else self._quote(db,d.get('promoter_code'),expected_offer))
             # Accept an in-progress legacy draft only when its price still matches today's rules.
             quoted_cents=d.get('price_cents')
             if quoted_cents is None:quoted_cents=int(Decimal(str(d.get('price',0)))*100)
             if quoted_cents!=quote['price_cents']:raise ValueError('The ticket price changed. Please start again with /buy.')
+            # Only the server-side prize can alter the total. Stale/tampered draft fields must not.
+            for field in ('wheel_prize','wheel_label','wheel_discount_percent'):
+                d.pop(field,None)
             d.update(quote);d.pop('price',None)
             active=db.execute("SELECT serial FROM orders WHERE user_id=? AND status IN ('pending','review','review_late')",(user,)).fetchone()
             if active:raise ValueError('You already have an unpaid booking. Use /orders or /help.')
@@ -186,7 +207,15 @@ class Ledger:
             seq=db.execute('SELECT COALESCE(MAX(seq),0)+1 FROM orders WHERE day=?',(day,)).fetchone()[0]
             if seq>999:raise ValueError('Daily booking limit reached. Contact /help.')
             serial=f'{self.event_id}-{t:%d%m}{seq:03d}{labels[0]:03d}'
-            db.execute('INSERT INTO orders VALUES(?,?,?,?,?,?,?,?,?,?)',(serial,user,day,seq,json.dumps(d),qty,quote['price_cents']*qty,'pending',t.isoformat(),(t+timedelta(minutes=self.hold_minutes)).isoformat()))
+            total=total_for(quote,qty)
+            if total==0:
+                d.update(complimentary=True,free_drinks_awarded=0)
+            db.execute('INSERT INTO orders VALUES(?,?,?,?,?,?,?,?,?,?)',(serial,user,day,seq,json.dumps(d),qty,total,'paid' if total==0 else 'pending',t.isoformat(),(t+timedelta(minutes=self.hold_minutes)).isoformat()))
+            if d.get('wheel_code'):
+                changed=db.execute('UPDATE wheel_spins SET used_serial=? WHERE code=? AND user_id=? AND used_serial IS NULL AND expires_at>?',(serial,d['wheel_code'],user,now().isoformat())).rowcount
+                if changed!=1:raise ValueError('Wheel code expired or already redeemed.')
+                self.audit(db,serial,'wheel_redeemed',user,d['wheel_prize'])
+            if total==0:self.audit(db,serial,'wheel_complimentary_ticket',user,'No bank payment required')
             for label in labels:db.execute('INSERT INTO tickets(token,serial,label) VALUES(?,?,?)',(secrets.token_urlsafe(32),serial,label))
             self.audit(db,serial,'created',user)
             db.execute('DELETE FROM drafts WHERE user_id=?',(user,))
@@ -265,7 +294,7 @@ class Ledger:
             if evidence:
                 db.execute('INSERT INTO payment_evidence(serial,sender_name,bank_date,match_key) VALUES(?,?,?,?)',(serial,*evidence))
             details=json.loads(r['details'])
-            drinks=min(r['quantity'],max(0,PROMO_LIMIT-approved_before)) if details.get('promotion')=='free_drink' else 0
+            drinks=min(r['quantity'],max(0,PROMO_LIMIT-approved_before)) if details.get('promotion')=='free_drink' else (1 if details.get('promotion')=='wheel' and details.get('wheel_prize')=='drink' else 0)
             if drinks:
                 tokens=db.execute('SELECT token FROM tickets WHERE serial=? ORDER BY label LIMIT ?',(serial,drinks)).fetchall()
                 for t in tokens:db.execute('INSERT INTO drink_benefits(token,granted_at) VALUES(?,?)',(t['token'],now().isoformat()))
@@ -413,5 +442,6 @@ class Ledger:
                  'serial':r['serial'],'payment_status':r['status'],
                  'entry_status':'Used' if r['used_at'] else ('Ready' if r['status']=='paid' else 'Not valid'),
                  'used_at':r['used_at'],'used_by':r['used_by']} for r in rows]}
+
 
 

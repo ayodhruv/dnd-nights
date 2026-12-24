@@ -13,10 +13,12 @@ from pathlib import Path
 import qrcode
 from PIL import Image, ImageDraw, ImageFont
 from dotenv import load_dotenv
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, BotCommand
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, filters
 from storage import Ledger, now
 from door import DoorBridge
+from wheel import BY_ID, total_for
+from wheel_bridge import WheelBridge
 
 ROOT=Path(__file__).resolve().parent
 load_dotenv(ROOT/'.env')
@@ -77,10 +79,13 @@ def offer():
 def promo_copy():
     return ('Have a promoter’s free-drink code? Choose Promoter during booking. Only tickets among the first 100 approved qualify for a free drink.\n\n'
             if ledger.campaign()['free_open'] else 'If a promoter referred you, choose Promoter during booking.\n\n')
-def refresh_quote(d,current):
+def refresh_quote(d,current,user=None):
     if not current or current[0]!=d['tier']:raise ValueError('The offer changed. Please restart with /buy. Existing orders keep their quoted total.')
-    d.update(ledger.quote(d.get('promoter_code'),current));d.pop('price',None)
+    quote=ledger.wheel_quote(user,d['wheel_code'],current,now()) if d.get('wheel_code') else ledger.quote(d.get('promoter_code'),current)
+    d.update(quote);d.pop('price',None)
 def drink_note(d):
+    if d.get('promotion')=='wheel' and d.get('wheel_prize')=='drink':
+        return '\nIncludes one free drink after payment approval. Staff will check ID at the event.'
     if d.get('promotion')!='free_drink':return ''
     if 'free_drinks_awarded' in d:return f"\nFree drinks confirmed: {d['free_drinks_awarded']} of {d['quantity']} ticket(s)."
     return '\nFree-drink eligibility is confirmed on approval, limited to the first 100 approved tickets across all promoters. A group may qualify in part.'
@@ -89,13 +94,17 @@ def quantity_keys():
     return InlineKeyboardMarkup([[InlineKeyboardButton(str(n),callback_data=f'qty:{n}') for n in row]
                                  for row in (range(1,6),range(6,11))]
                                 +[[InlineKeyboardButton('← Back',callback_data='back:quantity')]])
-def source_keys():return keys(('Instagram','source:Instagram'),('Friend','source:Friend'),('Promoter','source:Promoter'),('Other','source:Other'),('← Back','back:source'))
+def source_keys():
+    items=[('Instagram','source:Instagram'),('Friend','source:Friend'),('Promoter','source:Promoter'),('Other','source:Other')]
+    if ledger and ledger.wheel_open(now()):items.append(('Wheel prize','source:Wheel'))
+    return keys(*items,('← Back','back:source'))
 def back_keys(state):return keys(('← Back','back:'+state))
 def confirmation_keys():return keys(('Confirm booking','confirm'),('← Back','back:confirm'),('Start again','begin'),('Cancel draft','cancel'))
 async def booking_question(u,state):
     if state=='name':return await say(u,'Question 1 of 4: What is your full name?',back_keys(state))
     if state=='contact':return await say(u,'Question 2 of 4: Your phone number or Instagram handle?',back_keys(state))
     if state=='source':return await say(u,'Question 3 of 4: Where did you hear about us?',source_keys())
+    if state=='wheel_code':return await say(u,'Enter your unique DNDW wheel code. It expires five minutes after spinning and is valid for your verified Telegram account only.',back_keys(state))
     if state=='promoter_code':
         return await say(u,'Enter the exact code your promoter gave you. Capitalisation does not matter. No code? Tap ← Back to choose another source.',back_keys(state))
     if state=='quantity':return await say(u,'Question 4 of 5: How many tickets? Choose 1–10.',quantity_keys())
@@ -140,9 +149,53 @@ async def notify_payment_claim(bot,r):
         except Exception:print('Staff notification failed; the saved /review queue is available.',flush=True)
 async def start(u,c):
     if not await private(u):return
+    if c.args and c.args[0].startswith('wheel_'):
+        return await wheel_login(u,c,c.args[0][6:])
+    if c.args and c.args[0].startswith('redeem_'):
+        return await wheel_redeem(u,c,c.args[0][7:])
     if c.args and c.args[0].startswith('check_'):
         return await check_token(u,c.args[0][6:])
     await say(u,'Welcome to DND Nights!\nSaturday, 16 January 2027 · Venue to be announced\n\nChoose an option below:',keys(('Book tickets','buy'),('My orders','orders'),('Date & location','event'),('Prices','prices'),('Terms & conditions','terms'),('Help','help')))
+async def wheel_login(u,c,challenge):
+    if not await private(u):return
+    if not opened():return await say(u,'Bookings are temporarily closed.')
+    try:verified=ledger.wheel_begin(challenge,u.effective_user.id,now())
+    except ValueError as exc:return await say(u,str(exc))
+    url=os.getenv('WHEEL_RELAY_URL','').rstrip('/')
+    if verified:return await say(u,'Your phone is verified. Return to the wheel website.',InlineKeyboardMarkup([[InlineKeyboardButton('Return to wheel',url=url)]]))
+    await say(u,'Verify your own Telegram phone number to enter the DND wheel. One spin per account and phone number; your phone is used only to enforce this limit. Share your own contact using the button below.',ReplyKeyboardMarkup([[KeyboardButton('Verify my phone number',request_contact=True)]],resize_keyboard=True,one_time_keyboard=True))
+
+async def wheel_contact(u,c):
+    if not await private(u):return
+    contact=u.message.contact
+    try:ledger.wheel_verify(u.effective_user.id,contact.user_id,contact.phone_number,now())
+    except ValueError as exc:return await say(u,str(exc),ReplyKeyboardRemove())
+    await say(u,'Phone verified! Return to the same browser tab to spin.',ReplyKeyboardRemove())
+    url=os.getenv('WHEEL_RELAY_URL','').rstrip('/')
+    if url:await say(u,'Ready to spin.',InlineKeyboardMarkup([[InlineKeyboardButton('Return to wheel',url=url)]]))
+
+async def wheel_redeem(u,c,code):
+    if not await private(u):return
+    if not opened():return await say(u,'Bookings are temporarily closed.')
+    current=offer();user=u.effective_user.id
+    try:quote=ledger.wheel_quote(user,code,current,now())
+    except ValueError as exc:return await say(u,str(exc))
+    # Explicit redemption starts a new draft; ordinary existing orders remain intact.
+    ledger.save(user,'name',dict(tier=current[0],source='Wheel',**quote))
+    await say(u,f"Wheel prize: {quote['wheel_label']}. Applies to one ticket. Complete this booking before the code expires; no promoter code can be combined.")
+    return await booking_question(u,'name')
+
+async def redeem_cmd(u,c):
+    if not await private(u):return
+    if len(c.args)!=1:return await say(u,'Use /redeem YOUR_WHEEL_CODE.')
+    return await wheel_redeem(u,c,c.args[0])
+
+async def wheel_stats_cmd(u,c):
+    if not await staff(u):return
+    rows=ledger.wheel_stats()
+    if not rows:return await say(u,'No wheel spins yet.')
+    return await say(u,'DND wheel campaign\n'+ '\n'.join(f"{BY_ID[r['prize']][3]}: {r['spins']} spins, {r['redeemed']} bookings, {r['confirmed'] or 0} confirmed, S${r['revenue']/100:.2f} confirmed revenue" for r in rows))
+
 async def event_cmd(u,c):
     if await private(u):await say(u,'DND Nights\nSaturday, 16 January 2027 · 6–11pm\nVenue to be announced\n\n'+('Bookings are open.' if opened() else 'Bookings are not open yet.'),keys(('Book tickets','buy'),('Main menu','menu')))
 async def prices_cmd(u,c):
@@ -154,11 +207,12 @@ async def prices_cmd(u,c):
 async def terms_cmd(u,c):
     if not await private(u):return
     await say(u,'DND Nights · Terms & conditions\n\n'
-              'Each paid ticket admits one guest for one entry. A ticket QR works only once. Keep it private; copied or forwarded QRs cannot provide another entry.\n\n'
+              'Each confirmed ticket admits one guest for one entry. A ticket QR works only once. Keep it private; copied or forwarded QRs cannot provide another entry.\n\n'
               'Guest cancellations and change of plans are non-refundable. If the organiser cancels the event, ticket payments will be refunded. '
               'If the organiser reschedules, you may keep your ticket for the new date or request a refund. Contact /help with your order serial for those cases.\n\n'
               'Bookings depend on remaining capacity. Tickets are issued after a staff member confirms the incoming PayNow credit. '
-              'We store the name, contact, Telegram ID and each guest’s age supplied for booking, payment support, admission and aggregate age demographics. Existing bookings are not asked to provide ages retroactively.',
+              'We store the name, contact, Telegram ID and each guest’s age supplied for booking, payment support, admission and aggregate age demographics. Existing bookings are not asked to provide ages retroactively.'
+              + ('\n\nYear-end wheel: one free spin per verified Telegram account and phone number until 31 December 2026, 11:59 pm SGT. Prizes: free drink 25%, 5% off 20%, 10% off 40%, 20% off 10%, 50% off 4%, free ticket 1%. One reward applies to one ticket, cannot be combined with another code, and must be redeemed at checkout within five minutes or before campaign closing. A single complimentary ticket needs no bank payment. Free drinks require a confirmed booking. Guests under 18 receive a non-alcoholic drink; staff check IDs at the event. A protected phone identifier is used to enforce the entry limit.' if ledger.wheel_open(now()) else ''),
               keys(('Book tickets','buy'),('Main menu','menu')))
 async def buy(u,c):
     if not await private(u):return
@@ -211,7 +265,7 @@ async def order_details(u,r,page=0,show_back=True):
     if r['status']=='paid':items.append(('Resend paid tickets','tickets'))
     if show_back:items.append(('← My orders',f'orders:{page}'))
     d=json.loads(r['details'])
-    await say(u,f"<b>Order {escape(r['serial'])}</b>\nQuantity: {r['quantity']}\nTotal: <b>S${r['total_cents']/100:.2f}</b>\nExpected bank sender: {escape(d.get('payer_name') or d['name'])}\nStatus: {guest_order_status(r['status'])}{drink_note(d)}",keys(*items) if items else None,parse_mode='HTML')
+    await say(u,f"<b>Order {escape(r['serial'])}</b>\nQuantity: {r['quantity']}\nTotal: <b>S${r['total_cents']/100:.2f}</b>\nExpected bank sender: {escape(d.get('payer_name') or d['name'])}\nStatus: {('✅ Confirmed (complimentary)' if d.get('complimentary') and r['status']=='paid' else guest_order_status(r['status']))}{drink_note(d)}",keys(*items) if items else None,parse_mode='HTML')
 async def payment(u,r):
     if r['user_id']!=u.effective_user.id:return await say(u,'Order unavailable.')
     if r['status']!='pending':return await say(u,'Payment window is closed or this order was submitted. Do not pay again. Use /orders or /help.')
@@ -258,7 +312,7 @@ async def click(u,c):
         if key.startswith('drink:'):
             if await staff(u):
                 label=ledger.redeem_drink(key[6:],user)
-                await say(u,f'FREE DRINK REDEEMED — ticket #{label:03d}. Give this guest one drink. This action does not admit them to the event.')
+                await say(u,f'FREE DRINK REDEEMED — ticket #{label:03d}. Check ID before serving; under-18s receive a non-alcoholic drink only. This action does not admit them to the event.')
             return
         if key.startswith('pay:'):
             r=ledger.order(key[4:])
@@ -274,11 +328,11 @@ async def click(u,c):
             tier,price=offer();ledger.save(user,'name',dict(tier=tier,price_cents=price*100))
             return await booking_question(u,'name')
         if key.startswith('back:'):
-            if key[5:]!=state or state not in ('name','contact','source','promoter_code','quantity','ages','confirm'):
+            if key[5:]!=state or state not in ('name','contact','source','promoter_code','wheel_code','quantity','ages','confirm'):
                 return await say(u,'That Back button belongs to an earlier step. Use the buttons on the latest question, or /buy to restart.')
             if state=='name':return await buy(u,c)
-            target={'contact':'name','source':'contact','promoter_code':'source',
-                    'quantity':'promoter_code' if d.get('source')=='Promoter' else 'source',
+            target={'contact':'name','source':'contact','promoter_code':'source','wheel_code':'source',
+                    'quantity':'promoter_code' if d.get('source')=='Promoter' else ('contact' if d.get('wheel_code') else 'source'),
                     'ages':'quantity','confirm':'ages'}[state]
             if state=='ages':d.pop('guest_ages',None)
             if state=='confirm':d['guest_ages']=d['guest_ages'][:-1]
@@ -286,25 +340,32 @@ async def click(u,c):
             return await booking_question(u,target)
         if key.startswith('source:') and state=='source':
             source=key[7:]
-            if source not in ('Instagram','Friend','Promoter','Other'):return
+            if source not in ('Instagram','Friend','Promoter','Other','Wheel'):return
+            if source=='Wheel' and not ledger.wheel_open(now()):return await say(u,'The wheel campaign has ended.')
             current=offer()
             if not current or current[0]!=d['tier']:raise ValueError('The offer changed. Please start again with /buy.')
             d['source']=source
             d['price_cents']=current[1]*100
-            for field in ('price','promoter_code','discount_percent','promotion','quantity'):d.pop(field,None)
+            for field in ('price','promoter_code','discount_percent','promotion','quantity','wheel_code','wheel_prize','wheel_label','wheel_discount_percent'):d.pop(field,None)
+            if source=='Wheel':
+                ledger.save(user,'wheel_code',d)
+                return await booking_question(u,'wheel_code')
             if source=='Promoter':
                 ledger.save(user,'promoter_code',d)
                 return await booking_question(u,'promoter_code')
             ledger.save(user,'quantity',d)
             return await booking_question(u,'quantity')
         if key.startswith('qty:') and state=='quantity' and key[4:].isdigit() and 1<=int(key[4:])<=10:
-            refresh_quote(d,offer())
+            refresh_quote(d,offer(),user)
             d['quantity']=int(key[4:]);d['guest_ages']=[];ledger.save(user,'ages',d)
             return await booking_question(u,'ages')
         if key=='confirm' and state=='confirm':
             if not opened() or not offer():return await say(u,'Sales are closed.')
             r=ledger.create(user,offer());await q.edit_message_reply_markup(reply_markup=None)
             await say(u,f"Booking saved: {r['serial']}\nUse /orders to retrieve it.")
+            if r['total_cents']==0 and r['status']=='paid':
+                await say(u,'Congratulations! Your complimentary ticket is confirmed. No payment is needed.')
+                return await deliver(c.bot,r)
             return await payment(u,r)
         await say(u,'That step is no longer current. Use /orders or /buy.')
     except ValueError as exc:await say(u,str(exc))
@@ -317,9 +378,16 @@ async def answer(u,c):
         return await booking_question(u,'contact')
     if state=='contact':
         if not 3<=len(text)<=80:return await say(u,'Enter a contact between 3 and 80 characters.',back_keys(state))
-        d['contact']=text;ledger.save(user,'source',d)
-        return await booking_question(u,'source')
+        d['contact']=text
+        target='quantity' if d.get('wheel_code') else 'source'
+        ledger.save(user,target,d)
+        return await booking_question(u,target)
     if state=='source':return await say(u,'Please choose one of these options:',source_keys())
+    if state=='wheel_code':
+        try:quote=ledger.wheel_quote(user,text,offer(),now())
+        except ValueError as exc:return await say(u,str(exc),back_keys(state))
+        d.update(quote);ledger.save(user,'quantity',d)
+        return await say(u,f"Wheel prize accepted: {quote['wheel_label']} on one ticket. Choose your quantity.",quantity_keys())
     if state=='promoter_code':
         code=text.upper()
         if not code:return await booking_question(u,state)
@@ -337,10 +405,14 @@ async def answer(u,c):
         d['guest_ages'].append(int(text))
         if len(d['guest_ages'])<d['quantity']:
             ledger.save(user,'ages',d);return await booking_question(u,'ages')
+        try:refresh_quote(d,offer(),user)
+        except ValueError as exc:return await say(u,str(exc))
         ledger.save(user,'confirm',d)
         referral=f"\nPromoter: {d['promoter_code']}" if d.get('promoter_code') else ''
         discount=f"\nPromoter discount: {d['discount_percent']}% (S${d['price_cents']/100:.2f} per ticket)" if d.get('discount_percent') else ''
-        return await say(u,f"Please confirm:\nName: {d['name']}\nContact: {d['contact']}\nSource: {d['source']}{referral}\nOffer: {d['tier']}{discount}\nQuantity: {d['quantity']}\nGuest ages: {', '.join(map(str,d['guest_ages']))}\nTotal: S${d['price_cents']*d['quantity']/100:.2f}{drink_note(d)}\n\nConfirm to reserve tickets for 30 minutes and receive payment instructions.",confirmation_keys())
+        if d.get('wheel_code'):discount=f"\nWheel prize: {d['wheel_label']} (one ticket only)"
+        total=total_for(d,d['quantity'])
+        return await say(u,f"Please confirm:\nName: {d['name']}\nContact: {d['contact']}\nSource: {d['source']}{referral}\nOffer: {d['tier']}{discount}\nQuantity: {d['quantity']}\nGuest ages: {', '.join(map(str,d['guest_ages']))}\nTotal: S${total/100:.2f}{drink_note(d)}\n\n"+('Confirm to receive your complimentary ticket.' if total==0 else 'Confirm to reserve tickets for 30 minutes and receive payment instructions.')+"",confirmation_keys())
     if state=='confirm':return await say(u,'Please use a button to confirm, go back, restart, or cancel:',confirmation_keys())
     await say(u,'Use /buy to book, /orders for your bookings, or /help for assistance.')
 async def review(u,c):
@@ -371,7 +443,7 @@ async def deliver(bot,r,only_missing=False):
         if only_missing and t['delivered_at']:continue
         drink=('\nFree drink already redeemed.' if t['drink_claimed_at'] else '\nIncludes ONE free drink. Show this QR to event staff to redeem once.') if t['free_drink'] else ''
         if not t['free_drink'] and json.loads(r['details']).get('promotion')=='free_drink':drink='\nFree drink not included: this ticket was approved after the first 100.'
-        await bot.send_photo(r['user_id'],photo=render_ticket(t),caption=f"Payment verified by event staff.\nTicket #{t['label']:03d}\nOrder: {r['serial']}{drink}\nOne guest per QR. /tickets resends this same ticket; it does not create another entry.")
+        await bot.send_photo(r['user_id'],photo=render_ticket(t),caption=f"{('Complimentary ticket confirmed.' if json.loads(r['details']).get('complimentary') else 'Payment verified by event staff.')}\nTicket #{t['label']:03d}\nOrder: {r['serial']}{drink}\nOne guest per QR. /tickets resends this same ticket; it does not create another entry.")
         ledger.delivered(t['token'])
 async def add_promoter_cmd(u,c):
     if not await staff(u):return
@@ -542,10 +614,20 @@ async def setup(app):
     bridge=DoorBridge(ledger,ADMINS,os.environ['TELEGRAM_BOT_TOKEN'])
     app.bot_data['door_bridge']=bridge
     app.bot_data['door_task']=asyncio.create_task(bridge.run())
+    if ledger.wheel_secret and os.getenv('WHEEL_RELAY_URL'):
+        wheel=WheelBridge(ledger,os.environ['WHEEL_RELAY_URL'],ledger.wheel_secret,BOT_USERNAME,opened)
+        app.bot_data['wheel_bridge']=wheel
+        app.bot_data['wheel_task']=asyncio.create_task(wheel.run())
     print(f'Connected @{BOT_USERNAME}; live ledger; sales {"OPEN" if opened() else "CLOSED"}; capacity {ledger.capacity}.',flush=True)
     campaign=ledger.campaign()
     print(f"Promoter campaign: {campaign['approved']} approved tickets; FREE {'OPEN' if campaign['free_open'] else 'CLOSED'}; 10% {'OPEN' if campaign['discount_open'] else 'CLOSED'}; {campaign['drinks_granted']} drinks awarded.",flush=True)
 async def shutdown(app):
+    wheel_task=app.bot_data.get('wheel_task')
+    if wheel_task:
+        wheel_task.cancel()
+        try:await wheel_task
+        except asyncio.CancelledError:pass
+    if app.bot_data.get('wheel_bridge'):await app.bot_data['wheel_bridge'].close()
     door_task=app.bot_data.get('door_task')
     if door_task:
         door_task.cancel()
@@ -571,13 +653,16 @@ if __name__=='__main__':
         try:payment_image(2500)
         except (ValueError,OSError):raise SystemExit('Add a verified receiving PayNow QR before opening sales.')
     ledger=Ledger(DATA/os.getenv('EVENT_DB_NAME','dnd-january-2027.sqlite3'),int(os.getenv('EVENT_CAPACITY','500')),os.getenv('EVENT_ID','DND27JAN'),
-                  early_bird_cutoff=date.fromisoformat(os.getenv('EARLY_BIRD_CUTOFF','2027-01-01')))
+                  early_bird_cutoff=date.fromisoformat(os.getenv('EARLY_BIRD_CUTOFF','2027-01-01')),
+                  wheel_secret=os.getenv('WHEEL_RELAY_SECRET') if os.getenv('WHEEL_RELAY_URL') else None)
     app=Application.builder().token(token).concurrent_updates(False).post_init(setup).post_stop(shutdown).build()
-    for cmd,fn in [('start',start),('buy',buy),('orders',orders),('event',event_cmd),('prices',prices_cmd),('terms',terms_cmd),('tickets',tickets),('cancel',cancel),('help',help_cmd),('payer',payer_cmd),('whoami',whoami),('review',review),('approve',approve),('resend',resend),('addpromoter',add_promoter_cmd),('promoters',promoters_cmd),('promodiscounts',promoter_discounts_cmd),('check',check),('reject',resolve),('void',resolve),('reply',reply),('backup',backup_cmd),('scanner',scanner_cmd),('grantdoor',grant_door_cmd),('revokedoor',revoke_door_cmd),('doorstaff',door_staff_cmd)]:app.add_handler(CommandHandler(cmd,fn))
+    for cmd,fn in [('start',start),('buy',buy),('orders',orders),('event',event_cmd),('prices',prices_cmd),('terms',terms_cmd),('tickets',tickets),('cancel',cancel),('help',help_cmd),('payer',payer_cmd),('whoami',whoami),('review',review),('approve',approve),('resend',resend),('addpromoter',add_promoter_cmd),('promoters',promoters_cmd),('promodiscounts',promoter_discounts_cmd),('check',check),('reject',resolve),('void',resolve),('reply',reply),('backup',backup_cmd),('scanner',scanner_cmd),('grantdoor',grant_door_cmd),('revokedoor',revoke_door_cmd),('doorstaff',door_staff_cmd),('redeem',redeem_cmd),('wheelstats',wheel_stats_cmd)]:app.add_handler(CommandHandler(cmd,fn))
     app.add_handler(CallbackQueryHandler(click))
+    app.add_handler(MessageHandler(filters.CONTACT,wheel_contact))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,answer))
     app.add_error_handler(error)
     app.run_polling(allowed_updates=['message','callback_query'],drop_pending_updates=False)
+
 
 
 
