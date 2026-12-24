@@ -3,6 +3,7 @@ import {createHmac, randomBytes, timingSafeEqual} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 const secret = process.env.WHEEL_RELAY_SECRET;
 if (!secret || secret.length < 32) throw Error('Set WHEEL_RELAY_SECRET to a random secret.');
+const allowedOrigins = new Set(['https://dnd-nights-wheel.onrender.com','https://dndnights.live','https://www.dndnights.live','https://dndnights-live.ayodhruv.chatgpt.site']);
 const CLOSE = Date.parse('2027-01-01T00:00:00+08:00');
 const sign = msg => createHmac('sha256',secret).update(msg).digest('base64url');
 const equal = (a,b) => typeof a === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a),Buffer.from(b));
@@ -47,6 +48,16 @@ function rate(req) {
 }
 async function serve(req,res) {
   const path = new URL(req.url,'http://localhost').pathname;
+  if (path.startsWith('/api/') && req.headers.origin) {
+    const origin=req.headers.origin;
+    const ownOrigin='https://'+req.headers.host;
+    if (!allowedOrigins.has(origin) && origin!==ownOrigin) return json(res,{error:'Origin not allowed'},403);
+    res.setHeader('Access-Control-Allow-Origin',origin);
+    res.setHeader('Vary','Origin');
+    res.setHeader('Access-Control-Allow-Methods','POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers','Content-Type, Authorization');
+    if(req.method==='OPTIONS'){res.writeHead(204,headers);return res.end();}
+  }
   if (req.method==='GET' && path==='/healthz') return json(res,{ok:true,bridge:Date.now()-lastPoll<15000});
   if (req.method==='GET' && assets.has(path)) {const [b,t]=assets.get(path); res.writeHead(200,{...headers,'Content-Type':t+'; charset=utf-8'});return res.end(b);}
   if (req.method!=='POST') return json(res,{error:'Not found'},404);

@@ -161,7 +161,7 @@ async def wheel_login(u,c,challenge):
     if not opened():return await say(u,'Bookings are temporarily closed.')
     try:verified=ledger.wheel_begin(challenge,u.effective_user.id,now())
     except ValueError as exc:return await say(u,str(exc))
-    url=os.getenv('WHEEL_RELAY_URL','').rstrip('/')
+    url=os.getenv('WHEEL_PUBLIC_URL',os.getenv('WHEEL_RELAY_URL','')).rstrip('/')
     if verified:return await say(u,'Your phone is verified. Return to the wheel website.',InlineKeyboardMarkup([[InlineKeyboardButton('Return to wheel',url=url)]]))
     await say(u,'Verify your own Telegram phone number to enter the DND wheel. One spin per account and phone number; your phone is used only to enforce this limit. Share your own contact using the button below.',ReplyKeyboardMarkup([[KeyboardButton('Verify my phone number',request_contact=True)]],resize_keyboard=True,one_time_keyboard=True))
 
@@ -171,7 +171,7 @@ async def wheel_contact(u,c):
     try:ledger.wheel_verify(u.effective_user.id,contact.user_id,contact.phone_number,now())
     except ValueError as exc:return await say(u,str(exc),ReplyKeyboardRemove())
     await say(u,'Phone verified! Return to the same browser tab to spin.',ReplyKeyboardRemove())
-    url=os.getenv('WHEEL_RELAY_URL','').rstrip('/')
+    url=os.getenv('WHEEL_PUBLIC_URL',os.getenv('WHEEL_RELAY_URL','')).rstrip('/')
     if url:await say(u,'Ready to spin.',InlineKeyboardMarkup([[InlineKeyboardButton('Return to wheel',url=url)]]))
 
 async def wheel_redeem(u,c,code):
