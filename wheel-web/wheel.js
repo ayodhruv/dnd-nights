@@ -12,12 +12,28 @@ const request=async(path)=>{const r=await fetch(API_ORIGIN+'/api/'+path,{method:
 function stopReward(){clearInterval(ticker);reward.hidden=true;expiry=0;}
 function tick(){const ms=expiry-(Date.now()+offset);if(ms<=0){stopReward();finished=true;message('Code expired','Your five-minute window has ended. Your campaign spin has already been used.');button('',false);return;}const s=Math.ceil(ms/1000);$('timer').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');}
 function showWin(r,animate){
-  finished=true;btn.hidden=true;telegram.hidden=true;expiry=Date.parse(r.expires_at);offset=(r.relay_now||Date.parse(r.server_now))-Date.now();
+  finished=true;btn.hidden=true;telegram.hidden=true;reward.hidden=true;
+  expiry=Date.parse(r.expires_at);offset=(r.relay_now||Date.parse(r.server_now))-Date.now();
   rotation=1800-labels.indexOf(r.prize)*60;
-  if(!animate)$('wheel').style.transition='none';$('wheel').style.transform='rotate('+rotation+'deg)';
-  message('You won!','Your prize is ready. Complete checkout before your reward expires.');
-  $('prize').textContent=r.label;$('code').textContent=r.code;$('redeem').href=r.redeem_url;
-  reward.hidden=false;clearInterval(ticker);tick();ticker=setInterval(tick,250);
+  const wheel=$('wheel');
+  let revealed=false,fallback;
+  function reveal(){
+    if(revealed)return;
+    revealed=true;clearTimeout(fallback);wheel.removeEventListener('transitionend',onStop);
+    if(expiry<=Date.now()+offset){tick();return;}
+    message('You won!','Your prize is ready. Complete checkout before your reward expires.');
+    $('prize').textContent=r.label;$('code').textContent=r.code;$('redeem').href=r.redeem_url;
+    reward.hidden=false;clearInterval(ticker);tick();ticker=setInterval(tick,250);
+  }
+  function onStop(event){if(event.target===wheel&&event.propertyName==='transform')reveal();}
+  // Restored results and reduced-motion preferences do not replay the animation.
+  const duration=animate?parseFloat(getComputedStyle(wheel).transitionDuration)*1000:0;
+  if(!animate||!duration){wheel.style.transition='none';wheel.style.transform='rotate('+rotation+'deg)';reveal();return;}
+  message('Spinning…','Wait for the wheel to stop to reveal your prize.');
+  wheel.addEventListener('transitionend',onStop);
+  wheel.style.transform='rotate('+rotation+'deg)';
+  // Some browsers omit transitionend when the tab becomes hidden.
+  fallback=setTimeout(reveal,duration+100);
 }
 function show(r,animate=false){
   if(r.status==='won')return showWin(r,animate);
@@ -34,7 +50,7 @@ function show(r,animate=false){
 }
 async function sync(action='state'){
   if(busy||finished)return;busy=true;
-  try{const r=await request(action);show(r,action==='spin');if(r.status!=='pending')spinPending=false;}
+  try{const r=await request(action);show(r,action==='spin'||spinPending);if(r.status!=='pending')spinPending=false;}
   catch{show({status:'retry'});}
   finally{busy=false;if(!finished)btn.disabled=false;}
 }
