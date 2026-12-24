@@ -41,6 +41,13 @@ class BridgeTest(unittest.TestCase):
                     except OSError:pass
                     time.sleep(.1)
                 self.assertIn('token',s)
+                req=Request(URL+'/api/state',method='OPTIONS',headers={'Origin':'https://dndnights.live','Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'authorization,content-type'})
+                with urlopen(req) as response:
+                    self.assertEqual(response.status,204)
+                    self.assertEqual(response.headers['Access-Control-Allow-Origin'],'https://dndnights.live')
+                req=Request(URL+'/api/state',method='OPTIONS',headers={'Origin':'https://unrelated.example'})
+                with self.assertRaises(HTTPError) as e:urlopen(req)
+                self.assertEqual(e.exception.code,403)
                 c=s['login_url'].split('wheel_')[1]
                 token=s['token']
                 self.assertEqual(post('/api/spin',token=token)['status'],'unverified')

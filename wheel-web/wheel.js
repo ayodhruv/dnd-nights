@@ -7,7 +7,8 @@ token=get('dnd-wheel-token');link=get('dnd-wheel-link');
 const labels=['drink','off5','off10','off20','off50','free'];
 const message=(title,body)=>{$('status').textContent=title;$('message').textContent=body};
 const button=(label,visible=true)=>{btn.textContent=label;btn.hidden=!visible;btn.disabled=false};
-const request=async(path)=>{const r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:'{}'});return r.json()};
+const API_ORIGIN=location.host==='dnd-nights-wheel.onrender.com'||location.hostname==='localhost'||location.hostname==='127.0.0.1'?'':'https://dnd-nights-wheel.onrender.com';
+const request=async(path)=>{const r=await fetch(API_ORIGIN+'/api/'+path,{method:'POST',headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:'{}'});return r.json()};
 function stopReward(){clearInterval(ticker);reward.hidden=true;expiry=0;}
 function tick(){const ms=expiry-(Date.now()+offset);if(ms<=0){stopReward();finished=true;message('Code expired','Your five-minute window has ended. Your campaign spin has already been used.');button('',false);return;}const s=Math.ceil(ms/1000);$('timer').textContent=String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');}
 function showWin(r,animate){
