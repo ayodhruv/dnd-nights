@@ -82,28 +82,33 @@ class Ledger(WheelMixin):
             if event_id!='DND27JAN':
                 for code,name in (('DND-ADEEP','Adeep'),('DND-NIRBHAY','Nirbhay')):
                     db.execute('INSERT OR IGNORE INTO promoters(code,name,created_at) VALUES(?,?,?)',(code,name,now().isoformat()))
-            # Apply the January roster once; keep inactive rows for existing orders and permit future admin additions.
-            if event_id=='DND27JAN' and not db.execute("SELECT 1 FROM meta WHERE key='january_promoter_roster_v2'").fetchone():
-                db.execute('UPDATE promoters SET active=0')
-                for stem,name in JANUARY_PROMOTERS:
+                for stem,name in PROMOTERS:
                     for suffix,discount in (('FREE',0),('10',10)):
-                        db.execute('INSERT INTO promoters(code,name,created_at,discount_percent,active) VALUES(?,?,?,?,1) '
-                                   'ON CONFLICT(code) DO UPDATE SET name=excluded.name,discount_percent=excluded.discount_percent,active=1',
+                        db.execute('INSERT OR IGNORE INTO promoters(code,name,created_at,discount_percent) VALUES(?,?,?,?)',
                                    (stem+suffix,name,now().isoformat(),discount))
-                db.execute("INSERT INTO meta VALUES('january_promoter_roster_v2',?)",(now().isoformat(),))
-                self.audit(db,None,'promoter_roster_updated',0,'January roster: 12 active promoters; previous codes archived')
+            # January codes now track referrals only. Archive old codes without modifying orders or awarded drinks.
+            if event_id=='DND27JAN' and not db.execute("SELECT 1 FROM meta WHERE key='january_plain_promoter_codes_v3'").fetchone():
+                roster=JANUARY_PROMOTERS
+                if db.execute("SELECT 1 FROM meta WHERE key='january_promoter_roster_v2'").fetchone():
+                    roster=[(r['code'][:-4],r['name']) for r in db.execute("SELECT code,name FROM promoters WHERE active=1 AND code LIKE '%FREE'")]
+                db.execute('UPDATE promoters SET active=0')
+                for stem,name in roster:
+                    db.execute('INSERT INTO promoters(code,name,created_at,discount_percent,active) VALUES(?,?,?,0,1) '
+                               'ON CONFLICT(code) DO UPDATE SET name=excluded.name,discount_percent=0,active=1',
+                               (stem,name,now().isoformat()))
+                db.execute("INSERT INTO meta VALUES('january_plain_promoter_codes_v3',?)",(now().isoformat(),))
+                db.execute("UPDATE meta SET value='false' WHERE key='promoter_discounts_enabled'")
+                self.audit(db,None,'promoter_roster_updated',0,'January: normal-price referral codes; previous codes archived')
                 roster_updated=True
-            # Keep historical NAME20 rows and orders; only active FREE/10 codes accept new bookings.
-            for stem,name in (JANUARY_PROMOTERS if event_id=='DND27JAN' else PROMOTERS):
-                for suffix,discount in (('FREE',0),('10',10)):
-                    db.execute('INSERT OR IGNORE INTO promoters(code,name,created_at,discount_percent) VALUES(?,?,?,?)',
-                               (stem+suffix,name,now().isoformat(),discount))
             if not db.execute("SELECT 1 FROM meta WHERE key='promo_campaign_v1'").fetchone():
                 db.execute("INSERT INTO meta VALUES('promo_campaign_v1',?)",(now().isoformat(),))
-                db.execute("UPDATE meta SET value='true' WHERE key='promoter_discounts_enabled'")
-                self.audit(db,None,'promoter_campaign_launched',0,'First 100 approved tickets; NAMEFREE then NAME10')
+                if event_id!='DND27JAN':
+                    db.execute("UPDATE meta SET value='true' WHERE key='promoter_discounts_enabled'")
+                    self.audit(db,None,'promoter_campaign_launched',0,'First 100 approved tickets; NAMEFREE then NAME10')
         if roster_updated:
-            print(f'January promoter roster updated: {len(self.promoter_stats())} active promoters; historical orders retained.',flush=True)
+            print(f'January promoter roster updated: {len(self.promoter_stats())} active plain referral codes; no promoter perks; historical orders retained.',flush=True)
+    @property
+    def referral_only(self):return self.event_id=='DND27JAN'
     def _backup_before_campaign(self):
         path=Path(self.path)
         if not path.exists():return
@@ -148,8 +153,8 @@ class Ledger(WheelMixin):
     def campaign(self):
         with self.db() as db:
             count=self._approved_count(db)
-            return dict(approved=count,remaining=max(0,PROMO_LIMIT-count),free_open=count<PROMO_LIMIT,
-                        discount_open=count>=PROMO_LIMIT and self._promoter_discounts_enabled(db),
+            return dict(approved=count,remaining=0 if self.referral_only else max(0,PROMO_LIMIT-count),free_open=not self.referral_only and count<PROMO_LIMIT,
+                        discount_open=not self.referral_only and count>=PROMO_LIMIT and self._promoter_discounts_enabled(db),
                         drinks_granted=db.execute('SELECT COUNT(*) FROM drink_benefits').fetchone()[0])
     def sales_offer(self,today,event,early_bird_end=None):
         if today>event:return None
@@ -158,10 +163,10 @@ class Ledger(WheelMixin):
             if early_bird_end is not None:
                 return ('Early bird',25) if today<early_bird_end else ('General',30)
             return ('Early bird',25) if self._approved_count(db)<PROMO_LIMIT else ('General',30)
-    @staticmethod
-    def _promoter(db,code):
+    def _promoter(self,db,code):
         code=code.strip().upper()
         r=db.execute('SELECT * FROM promoters WHERE code=? AND active=1',(code,)).fetchone()
+        if self.referral_only:return r if r and r['discount_percent']==0 else None
         if not r or not ((code.endswith('FREE') and r['discount_percent']==0) or
                          (code.endswith('10') and r['discount_percent']==10)):return None
         return r
@@ -174,7 +179,10 @@ class Ledger(WheelMixin):
         result=dict(price_cents=base*100,discount_percent=0,promotion=None)
         if not code:return result
         p=self._promoter(db,code)
-        if not p:raise ValueError('That referral code is not recognised. Check with your promoter, or tap ← Back to choose another source. Old NAME20 codes are no longer valid for new bookings.')
+        if not p:raise ValueError('That referral code is not recognised. Check with your promoter, or tap ← Back to choose another source.'+(' Enter their plain name code without FREE or 10.' if self.referral_only else ' Old NAME20 codes are no longer valid for new bookings.'))
+        if self.referral_only:
+            result.update(promoter_code=p['code'],promotion='referral')
+            return result
         if p['code'].endswith('FREE'):
             if count>=PROMO_LIMIT:raise ValueError('The first-100 free-drink offer has ended. Ask your promoter about current offers, or tap ← Back to choose another source.')
             result['promotion']='free_drink'
@@ -322,7 +330,7 @@ class Ledger(WheelMixin):
             details.update(approval_position_start=approved_before+1,approval_position_end=approved_before+r['quantity'],free_drinks_awarded=drinks)
             db.execute("UPDATE orders SET status='paid',details=? WHERE serial=?",(json.dumps(details),serial))
             self.audit(db,serial,'bank_verified',admin,ref)
-            if approved_before<PROMO_LIMIT<=approved_before+r['quantity']:
+            if not self.referral_only and approved_before<PROMO_LIMIT<=approved_before+r['quantity']:
                 self.audit(db,serial,'first_100_closed',admin,'General price active; NAMEFREE closed; NAME10 enabled unless manually paused')
         return self.order(serial)
     def reject(self,serial,admin,note):
@@ -377,6 +385,7 @@ class Ledger(WheelMixin):
     def promoter_discounts_enabled(self):
         return self.campaign()['discount_open']
     def set_promoter_discounts(self,enabled,admin):
+        if self.referral_only and enabled:raise ValueError('January promoter codes are referral-only; discounts are disabled.')
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute("INSERT INTO meta(key,value) VALUES('promoter_discounts_enabled',?) "
@@ -386,6 +395,17 @@ class Ledger(WheelMixin):
         with self.db() as db:return self._promoter(db,code)
     def add_promoter(self,code,name,admin):
         code=code.strip().upper();name=name.strip()
+        if self.referral_only:
+            if not re.fullmatch(r'[A-Z][A-Z0-9-]{1,26}',code) or code.endswith(('FREE','10','20')) or not 2<=len(name)<=80:
+                raise ValueError('Use /addpromoter NAME Promoter full name. Enter a plain code without a FREE or discount suffix.')
+            with self.db() as db:
+                db.execute('BEGIN IMMEDIATE')
+                if db.execute('SELECT 1 FROM promoters WHERE code=? AND active=1',(code,)).fetchone():
+                    raise ValueError('That promoter already has a referral code.')
+                db.execute('INSERT INTO promoters(code,name,created_at,discount_percent,active) VALUES(?,?,?,0,1) '
+                           'ON CONFLICT(code) DO UPDATE SET name=excluded.name,discount_percent=0,active=1',(code,name,now().isoformat()))
+                self.audit(db,None,'promoter_added',admin,code)
+            return code
         stem=code[:-4] if code.endswith('FREE') else code[:-2] if code.endswith('10') else code
         if not re.fullmatch(r'[A-Z][A-Z0-9-]{1,26}',stem) or stem.endswith('20') or not 2<=len(name)<=80:
             raise ValueError('Use /addpromoter NAME Promoter full name. This creates NAMEFREE and NAME10.')
@@ -401,12 +421,16 @@ class Ledger(WheelMixin):
         return stem
     def promoter_stats(self):
         with self.db() as db:
-            promoters=[dict(code=r['code'][:-4],name=r['name']) for r in db.execute("SELECT code,name FROM promoters WHERE code LIKE '%FREE' AND active=1 ORDER BY name")]
+            if self.referral_only:
+                promoters=[dict(code=r['code'],name=r['name']) for r in db.execute("SELECT code,name FROM promoters WHERE active=1 AND discount_percent=0 ORDER BY name")]
+            else:
+                promoters=[dict(code=r['code'][:-4],name=r['name']) for r in db.execute("SELECT code,name FROM promoters WHERE code LIKE '%FREE' AND active=1 ORDER BY name")]
             for p in promoters:p.update(booked=0,paid=0,checked_in=0)
             index={p['code']:p for p in promoters}
             for r in db.execute("SELECT details,quantity,status,serial FROM orders WHERE status IN ('pending','review','review_late','paid')"):
                 code=json.loads(r['details']).get('promoter_code','')
-                code=code[:-4] if code.endswith('FREE') else code[:-2] if code.endswith(('10','20')) else code.removeprefix('DND-')
+                if code not in index:
+                    code=code[:-4] if code.endswith('FREE') else code[:-2] if code.endswith(('10','20')) else code.removeprefix('DND-')
                 if code not in index:continue
                 index[code]['booked']+=r['quantity']
                 if r['status']=='paid':
