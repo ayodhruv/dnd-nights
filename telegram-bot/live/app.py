@@ -397,7 +397,8 @@ async def answer(u,c):
         except ValueError as exc:return await say(u,str(exc),back_keys(state))
         d.update(quote);d.pop('price',None)
         ledger.save(user,'quantity',d)
-        discount_note='10% off' if d['discount_percent'] else 'Free-drink request recorded; eligibility is confirmed on approval'
+        discount_note=('Referral recorded; standard ticket price' if d.get('promotion')=='referral' else
+                       '10% off' if d['discount_percent'] else 'Free-drink request recorded; eligibility is confirmed on approval')
         return await say(u,f"Code accepted: {d['promoter_code']}. {discount_note} — S${d['price_cents']/100:.2f} per ticket. How many tickets? Choose 1–10.",quantity_keys())
     if state=='quantity':return await say(u,'Please choose how many tickets (1–10) using a button:',quantity_keys())
     if state=='ages':
@@ -447,12 +448,14 @@ async def deliver(bot,r,only_missing=False):
         ledger.delivered(t['token'])
 async def add_promoter_cmd(u,c):
     if not await staff(u):return
-    if len(c.args)<2:return await say(u,'Use /addpromoter NAME Promoter full name. This creates NAMEFREE and NAME10.')
+    if len(c.args)<2:return await say(u,'Use /addpromoter NAME Promoter full name. '+('This creates a normal-price referral code.' if ledger.referral_only else 'This creates NAMEFREE and NAME10.'))
     try:stem=ledger.add_promoter(c.args[0],' '.join(c.args[1:]),u.effective_user.id)
     except ValueError as exc:return await say(u,str(exc))
+    if ledger.referral_only:return await say(u,f'Promoter saved: {stem}. This code tracks referrals at the standard ticket price. Add it to the Promoters sheet as well.')
     await say(u,f'Promoter saved: {stem}FREE and {stem}10. FREE is valid before 100 approved tickets; 10% is active afterwards unless manually paused. Add these codes to the Promoters sheet as well.')
 async def promoter_discounts_cmd(u,c):
     if not await staff(u):return
+    if ledger.referral_only:return await say(u,'Promoter codes track referrals only. The standard ticket price applies; promoter discounts are disabled.')
     if len(c.args)!=1 or c.args[0].lower() not in ('on','off'):
         state='OPEN' if ledger.promoter_discounts_enabled() else 'PAUSED'
         return await say(u,f'10% promoter discounts: {state}. Use /promodiscounts on or /promodiscounts off. The 10% phase cannot begin before 100 approvals. Existing orders keep their quoted price.')
@@ -466,6 +469,9 @@ async def promoters_cmd(u,c):
     campaign=ledger.campaign()
     with ledger.db() as db:
         attendance=db.execute("SELECT COALESCE(SUM(CASE WHEN status='paid' THEN quantity ELSE 0 END),0), COALESCE(SUM(CASE WHEN status='void' THEN quantity ELSE 0 END),0) FROM orders").fetchone()
+    if ledger.referral_only:
+        return await say(u,f"Campaign: Referral tracking only (standard ticket price)\nValid confirmed tickets: {attendance[0]}\nVoided tickets: {attendance[1]}\nHistorical payment approvals: {campaign['approved']}\nPromoter counts (ticket quantities):\n"+'\n'.join(
+            f"{p['name']} · {p['code']}: {p['booked']} booked, {p['paid']} paid, {p['checked_in']} checked in" for p in stats))
     state='FREE codes active' if campaign['free_open'] else ('10% codes active' if campaign['discount_open'] else '10% codes manually paused')
     await say(u,f"Campaign: {state}\nValid paid tickets: {attendance[0]}\nVoided tickets: {attendance[1]}\nHistorical campaign approvals: {campaign['approved']} (first-100 cutoff)\nFirst-100 places remaining: {campaign['remaining']}\nFree drinks awarded: {campaign['drinks_granted']}\nPromoter counts (ticket quantities):\n"+'\n'.join(
         f"{p['name']} · {p['code']}FREE / {p['code']}10: {p['booked']} booked, {p['paid']} paid, {p['checked_in']} checked in"
@@ -483,7 +489,8 @@ async def approve(u,c):
         r=ledger.approve_matched(serial,sender,bank_date,int(money*100),u.effective_user.id)
     except (ValueError,InvalidOperation) as exc:return await say(u,str(exc))
     details=json.loads(r['details'])
-    await say(u,f"Bank verification saved. Sending {r['quantity']} tickets. Free drinks awarded: {details.get('free_drinks_awarded',0)}.\nApproved tickets total: {ledger.campaign()['approved']}."+ ('\nThe first-100 offer is closed. New bookings use the general price; NAME10 codes are now eligible unless manually paused.' if details.get('approval_position_start',101)<=100<=details.get('approval_position_end',0) else ''))
+    drink_award=f" Free drinks awarded: {details.get('free_drinks_awarded',0)}." if not ledger.referral_only or details.get('free_drinks_awarded') else ''
+    await say(u,f"Bank verification saved. Sending {r['quantity']} tickets.{drink_award}\nApproved tickets total: {ledger.campaign()['approved']}."+ ('\nThe first-100 offer is closed. New bookings use the general price; NAME10 codes are now eligible unless manually paused.' if not ledger.referral_only and details.get('approval_position_start',101)<=100<=details.get('approval_position_end',0) else ''))
     try:await deliver(c.bot,r)
     except Exception:await say(u,'Approval saved but delivery failed. Automatic retry runs every minute. /resend ORDER retries the same tickets.')
 async def payer_cmd(u,c):
@@ -620,7 +627,11 @@ async def setup(app):
         app.bot_data['wheel_task']=asyncio.create_task(wheel.run())
     print(f'Connected @{BOT_USERNAME}; live ledger; sales {"OPEN" if opened() else "CLOSED"}; capacity {ledger.capacity}.',flush=True)
     campaign=ledger.campaign()
-    print(f"Promoter campaign: {campaign['approved']} approved tickets; FREE {'OPEN' if campaign['free_open'] else 'CLOSED'}; 10% {'OPEN' if campaign['discount_open'] else 'CLOSED'}; {campaign['drinks_granted']} drinks awarded.",flush=True)
+    if ledger.referral_only:
+        with ledger.db() as db:confirmed=db.execute("SELECT COALESCE(SUM(quantity),0) FROM orders WHERE status='paid'").fetchone()[0]
+        print(f"January referral tracking: {len(ledger.promoter_stats())} active codes; {confirmed} valid confirmed tickets; regular ticket price.",flush=True)
+    else:
+        print(f"Promoter campaign: {campaign['approved']} approved tickets; FREE {'OPEN' if campaign['free_open'] else 'CLOSED'}; 10% {'OPEN' if campaign['discount_open'] else 'CLOSED'}; {campaign['drinks_granted']} drinks awarded.",flush=True)
 async def shutdown(app):
     wheel_task=app.bot_data.get('wheel_task')
     if wheel_task:
