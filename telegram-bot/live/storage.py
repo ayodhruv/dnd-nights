@@ -24,6 +24,10 @@ PROMOTERS=(('ADEEP','Adeep'),('NIRBHAY','Nirbhay'),('ISHWAR','Ishwar'),
            ('SHALU','Shalu'),('AUSTIN','Austin'),('AIRA','Ira'),
            ('JESWANT','Jeswant'),('AESHA','Aesha'),('MEERA','Meera'),
            ('HREHAN','Hrehan'),('DHRUV','Dhruv'),('NIHEELA','Niheela'),('SACHIN','Sachin'),('DHEENA','Dheena'))
+JANUARY_PROMOTERS=(('DHRUV','Dhruv'),('RUDRO','Rudro'),('MARMAR','marmar'),
+                   ('AUSTIN','Austin'),('JADENGIIL','Jadengiil'),('JESWANT','Katta Jeswant'),
+                   ('SIMRITI','Simriti Kaur'),('SRISHTI','Srishti'),('SHA','sha'),
+                   ('MANHA','manha'),('HAN','Han'),('SID','Sid Skywalker Allen'))
 PROMO_LIMIT=100
 
 class Ledger(WheelMixin):
@@ -34,6 +38,7 @@ class Ledger(WheelMixin):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self._backup_before_campaign()
         self._backup_before_wheel()
+        roster_updated=False
         with self.db() as db:
             db.executescript('''
               CREATE TABLE IF NOT EXISTS door_requests(id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,result TEXT NOT NULL);
@@ -71,11 +76,25 @@ class Ledger(WheelMixin):
             # Preserve old orders and promoter attribution while migrating the live SQLite file.
             if 'discount_percent' not in {r['name'] for r in db.execute('PRAGMA table_info(promoters)')}:
                 db.execute('ALTER TABLE promoters ADD COLUMN discount_percent INTEGER NOT NULL DEFAULT 0')
+            if 'active' not in {r['name'] for r in db.execute('PRAGMA table_info(promoters)')}:
+                db.execute('ALTER TABLE promoters ADD COLUMN active INTEGER NOT NULL DEFAULT 1')
             # Older codes remain in the ledger for historical orders, but cannot start new discounted bookings.
-            for code,name in (('DND-ADEEP','Adeep'),('DND-NIRBHAY','Nirbhay')):
-                db.execute('INSERT OR IGNORE INTO promoters(code,name,created_at) VALUES(?,?,?)',(code,name,now().isoformat()))
-            # Keep historical NAME20 rows and orders; only FREE/10 codes accept new bookings.
-            for stem,name in PROMOTERS:
+            if event_id!='DND27JAN':
+                for code,name in (('DND-ADEEP','Adeep'),('DND-NIRBHAY','Nirbhay')):
+                    db.execute('INSERT OR IGNORE INTO promoters(code,name,created_at) VALUES(?,?,?)',(code,name,now().isoformat()))
+            # Apply the January roster once; keep inactive rows for existing orders and permit future admin additions.
+            if event_id=='DND27JAN' and not db.execute("SELECT 1 FROM meta WHERE key='january_promoter_roster_v2'").fetchone():
+                db.execute('UPDATE promoters SET active=0')
+                for stem,name in JANUARY_PROMOTERS:
+                    for suffix,discount in (('FREE',0),('10',10)):
+                        db.execute('INSERT INTO promoters(code,name,created_at,discount_percent,active) VALUES(?,?,?,?,1) '
+                                   'ON CONFLICT(code) DO UPDATE SET name=excluded.name,discount_percent=excluded.discount_percent,active=1',
+                                   (stem+suffix,name,now().isoformat(),discount))
+                db.execute("INSERT INTO meta VALUES('january_promoter_roster_v2',?)",(now().isoformat(),))
+                self.audit(db,None,'promoter_roster_updated',0,'January roster: 12 active promoters; previous codes archived')
+                roster_updated=True
+            # Keep historical NAME20 rows and orders; only active FREE/10 codes accept new bookings.
+            for stem,name in (JANUARY_PROMOTERS if event_id=='DND27JAN' else PROMOTERS):
                 for suffix,discount in (('FREE',0),('10',10)):
                     db.execute('INSERT OR IGNORE INTO promoters(code,name,created_at,discount_percent) VALUES(?,?,?,?)',
                                (stem+suffix,name,now().isoformat(),discount))
@@ -83,6 +102,8 @@ class Ledger(WheelMixin):
                 db.execute("INSERT INTO meta VALUES('promo_campaign_v1',?)",(now().isoformat(),))
                 db.execute("UPDATE meta SET value='true' WHERE key='promoter_discounts_enabled'")
                 self.audit(db,None,'promoter_campaign_launched',0,'First 100 approved tickets; NAMEFREE then NAME10')
+        if roster_updated:
+            print(f'January promoter roster updated: {len(self.promoter_stats())} active promoters; historical orders retained.',flush=True)
     def _backup_before_campaign(self):
         path=Path(self.path)
         if not path.exists():return
@@ -140,7 +161,7 @@ class Ledger(WheelMixin):
     @staticmethod
     def _promoter(db,code):
         code=code.strip().upper()
-        r=db.execute('SELECT * FROM promoters WHERE code=?',(code,)).fetchone()
+        r=db.execute('SELECT * FROM promoters WHERE code=? AND active=1',(code,)).fetchone()
         if not r or not ((code.endswith('FREE') and r['discount_percent']==0) or
                          (code.endswith('10') and r['discount_percent']==10)):return None
         return r
@@ -370,15 +391,17 @@ class Ledger(WheelMixin):
             raise ValueError('Use /addpromoter NAME Promoter full name. This creates NAMEFREE and NAME10.')
         with self.db() as db:
             db.execute('BEGIN IMMEDIATE')
-            if db.execute('SELECT 1 FROM promoters WHERE code IN (?,?)',(stem+'FREE',stem+'10')).fetchone():
+            if db.execute('SELECT 1 FROM promoters WHERE code IN (?,?) AND active=1',(stem+'FREE',stem+'10')).fetchone():
                 raise ValueError('That promoter already has campaign codes.')
             for suffix,discount in (('FREE',0),('10',10)):
-                db.execute('INSERT INTO promoters(code,name,created_at,discount_percent) VALUES(?,?,?,?)',(stem+suffix,name,now().isoformat(),discount))
+                db.execute('INSERT INTO promoters(code,name,created_at,discount_percent,active) VALUES(?,?,?,?,1) '
+                           'ON CONFLICT(code) DO UPDATE SET name=excluded.name,discount_percent=excluded.discount_percent,active=1',
+                           (stem+suffix,name,now().isoformat(),discount))
             self.audit(db,None,'promoter_added',admin,stem)
         return stem
     def promoter_stats(self):
         with self.db() as db:
-            promoters=[dict(code=r['code'][:-4],name=r['name']) for r in db.execute("SELECT code,name FROM promoters WHERE code LIKE '%FREE' ORDER BY name")]
+            promoters=[dict(code=r['code'][:-4],name=r['name']) for r in db.execute("SELECT code,name FROM promoters WHERE code LIKE '%FREE' AND active=1 ORDER BY name")]
             for p in promoters:p.update(booked=0,paid=0,checked_in=0)
             index={p['code']:p for p in promoters}
             for r in db.execute("SELECT details,quantity,status,serial FROM orders WHERE status IN ('pending','review','review_late','paid')"):
