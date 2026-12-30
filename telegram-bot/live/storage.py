@@ -119,6 +119,14 @@ class Ledger(WheelMixin):
                 db.execute("INSERT INTO meta VALUES('january_aditi_referral_v1',?)",(now().isoformat(),))
                 self.audit(db,None,'promoter_added',0,'ADITI10')
                 roster_updated=True
+            # Add Ishwar to the January ledger exactly once, preserving other referrals.
+            if event_id=='DND27JAN' and not db.execute("SELECT 1 FROM meta WHERE key='january_ishwar_referral_v1'").fetchone():
+                db.execute('INSERT INTO promoters(code,name,created_at,discount_percent,active) VALUES(?,?,?,0,1) '
+                           'ON CONFLICT(code) DO UPDATE SET name=excluded.name,discount_percent=0,active=1',
+                           ('ISHWAR10','Ishwar',now().isoformat()))
+                db.execute("INSERT INTO meta VALUES('january_ishwar_referral_v1',?)",(now().isoformat(),))
+                self.audit(db,None,'promoter_added',0,'ISHWAR10')
+                roster_updated=True
             if not db.execute("SELECT 1 FROM meta WHERE key='promo_campaign_v1'").fetchone():
                 db.execute("INSERT INTO meta VALUES('promo_campaign_v1',?)",(now().isoformat(),))
                 if event_id!='DND27JAN':
