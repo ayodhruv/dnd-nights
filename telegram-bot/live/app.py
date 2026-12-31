@@ -81,7 +81,9 @@ def promo_copy():
             if ledger.campaign()['free_open'] else 'If a promoter referred you, choose Promoter during booking.\n\n')
 def refresh_quote(d,current,user=None):
     if not current or current[0]!=d['tier']:raise ValueError('The offer changed. Please restart with /buy. Existing orders keep their quoted total.')
-    quote=ledger.wheel_quote(user,d['wheel_code'],current,now()) if d.get('wheel_code') else ledger.quote(d.get('promoter_code'),current)
+    quote=(ledger.wheel_quote(user,d['wheel_code'],current,now()) if d.get('wheel_code')
+           else ledger.public_quote(d['public_code'],current) if d.get('public_code')
+           else ledger.quote(d.get('promoter_code'),current))
     d.update(quote);d.pop('price',None)
 def drink_note(d):
     if d.get('promotion')=='wheel' and d.get('wheel_prize')=='drink':
@@ -96,6 +98,7 @@ def quantity_keys():
                                 +[[InlineKeyboardButton('← Back',callback_data='back:quantity')]])
 def source_keys():
     items=[('Instagram','source:Instagram'),('Friend','source:Friend'),('Promoter','source:Promoter'),('Other','source:Other')]
+    if ledger and ledger.public_promo_open():items.append(('Discount code','source:Promo code'))
     if ledger and ledger.wheel_open(now()):items.append(('Wheel prize','source:Wheel'))
     return keys(*items,('← Back','back:source'))
 def back_keys(state):return keys(('← Back','back:'+state))
@@ -103,7 +106,8 @@ def confirmation_keys():return keys(('Confirm booking','confirm'),('← Back','b
 async def booking_question(u,state):
     if state=='name':return await say(u,'Question 1 of 4: What is your full name?',back_keys(state))
     if state=='contact':return await say(u,'Question 2 of 4: Your phone number or Instagram handle?',back_keys(state))
-    if state=='source':return await say(u,'Question 3 of 4: Where did you hear about us?',source_keys())
+    if state=='source':return await say(u,'Question 3 of 4: Where did you hear about us? Have a discount code? Choose Discount code.',source_keys())
+    if state=='public_code':return await say(u,'Enter your discount code. Capitalisation does not matter.',back_keys(state))
     if state=='wheel_code':return await say(u,'Enter your unique DNDW wheel code. It expires five minutes after spinning and is valid for your verified Telegram account only.',back_keys(state))
     if state=='promoter_code':
         return await say(u,'Enter the exact code your promoter gave you. Capitalisation does not matter. No code? Tap ← Back to choose another source.',back_keys(state))
@@ -131,6 +135,7 @@ def bank_review_details(r):
     details=json.loads(r['details'])
     clean=lambda value:' '.join(str(value).split())
     referral=f"\nPromoter referral: {clean(details['promoter_code'])}" if details.get('promoter_code') else ''
+    if details.get('public_code'):referral+=f"\nDiscount code: {clean(details['public_code'])}"
     return (f"Order: {r['serial']}\n"
             f"Guest name: {clean(details['name'])}\n"
             f"Contact: {clean(details['contact'])}"
@@ -212,6 +217,7 @@ async def terms_cmd(u,c):
               'If the organiser reschedules, you may keep your ticket for the new date or request a refund. Contact /help with your order serial for those cases.\n\n'
               'Bookings depend on remaining capacity. Tickets are issued after a staff member confirms the incoming PayNow credit. '
               'We store the name, contact, Telegram ID and each guest’s age supplied for booking, payment support, admission and aggregate age demographics. Existing bookings are not asked to provide ages retroactively.'
+              + ('\n\nPublic discount codes apply to the current ticket price for all tickets in a booking and cannot be combined with other codes.' if ledger.public_promo_open() else '')
               + ('\n\nYear-end wheel: one free spin per verified Telegram account and phone number until 31 December 2026, 11:59 pm SGT. Prizes: free drink 25%, 5% off 20%, 10% off 40%, 20% off 10%, 50% off 4%, free ticket 1%. One reward applies to one ticket, cannot be combined with another code, and must be redeemed at checkout within five minutes or before campaign closing. A single complimentary ticket needs no bank payment. Free drinks require a confirmed booking. Guests under 18 receive a non-alcoholic drink; staff check IDs at the event. A protected phone identifier is used to enforce the entry limit.' if ledger.wheel_open(now()) else ''),
               keys(('Book tickets','buy'),('Main menu','menu')))
 async def buy(u,c):
@@ -221,6 +227,7 @@ async def buy(u,c):
     if not current:return await say(u,'Ticket sales have ended.')
     tier,price=current
     await say(u,f'DND Nights · {tier}: S${price} per ticket.\nChoose up to 10 tickets in one booking.\n\n'
+        +('Have a discount code? Choose Discount code during booking.\n\n' if ledger.public_promo_open() else '')
         +'Payment is by PayNow. After paying, tap I have paid and wait for a staff member to check the transaction. Your tickets arrive here after approval.\n\n'
         'Please read /terms before booking.',keys(('Continue booking','begin'),('Terms & conditions','terms'),('Main menu','menu')))
 async def cancel(u,c):
@@ -328,11 +335,11 @@ async def click(u,c):
             tier,price=offer();ledger.save(user,'name',dict(tier=tier,price_cents=price*100))
             return await booking_question(u,'name')
         if key.startswith('back:'):
-            if key[5:]!=state or state not in ('name','contact','source','promoter_code','wheel_code','quantity','ages','confirm'):
+            if key[5:]!=state or state not in ('name','contact','source','promoter_code','public_code','wheel_code','quantity','ages','confirm'):
                 return await say(u,'That Back button belongs to an earlier step. Use the buttons on the latest question, or /buy to restart.')
             if state=='name':return await buy(u,c)
-            target={'contact':'name','source':'contact','promoter_code':'source','wheel_code':'source',
-                    'quantity':'promoter_code' if d.get('source')=='Promoter' else ('contact' if d.get('wheel_code') else 'source'),
+            target={'contact':'name','source':'contact','promoter_code':'source','public_code':'source','wheel_code':'source',
+                    'quantity':'public_code' if d.get('source')=='Promo code' else 'promoter_code' if d.get('source')=='Promoter' else ('contact' if d.get('wheel_code') else 'source'),
                     'ages':'quantity','confirm':'ages'}[state]
             if state=='ages':d.pop('guest_ages',None)
             if state=='confirm':d['guest_ages']=d['guest_ages'][:-1]
@@ -340,13 +347,17 @@ async def click(u,c):
             return await booking_question(u,target)
         if key.startswith('source:') and state=='source':
             source=key[7:]
-            if source not in ('Instagram','Friend','Promoter','Other','Wheel'):return
+            if source not in ('Instagram','Friend','Promoter','Other','Wheel','Promo code'):return
             if source=='Wheel' and not ledger.wheel_open(now()):return await say(u,'The wheel campaign has ended.')
             current=offer()
             if not current or current[0]!=d['tier']:raise ValueError('The offer changed. Please start again with /buy.')
             d['source']=source
             d['price_cents']=current[1]*100
-            for field in ('price','promoter_code','discount_percent','promotion','quantity','wheel_code','wheel_prize','wheel_label','wheel_discount_percent'):d.pop(field,None)
+            for field in ('price','promoter_code','discount_percent','promotion','quantity','public_code','wheel_code','wheel_prize','wheel_label','wheel_discount_percent'):d.pop(field,None)
+            if source=='Promo code':
+                if not ledger.public_promo_open():return await say(u,'This discount campaign has ended.')
+                ledger.save(user,'public_code',d)
+                return await booking_question(u,'public_code')
             if source=='Wheel':
                 ledger.save(user,'wheel_code',d)
                 return await booking_question(u,'wheel_code')
@@ -388,6 +399,13 @@ async def answer(u,c):
         except ValueError as exc:return await say(u,str(exc),back_keys(state))
         d.update(quote);ledger.save(user,'quantity',d)
         return await say(u,f"Wheel prize accepted: {quote['wheel_label']} on one ticket. Choose your quantity.",quantity_keys())
+    if state=='public_code':
+        current=offer()
+        if not current or current[0]!=d['tier']:return await say(u,'The offer changed. Please start again with /buy.')
+        try:quote=ledger.public_quote(text,current)
+        except ValueError as exc:return await say(u,str(exc),back_keys(state))
+        d.update(quote);ledger.save(user,'quantity',d)
+        return await say(u,f"Code accepted: {quote['public_code']} — {quote['discount_percent']}% off. S${quote['price_cents']/100:.2f} per ticket. Choose your quantity.",quantity_keys())
     if state=='promoter_code':
         code=text.upper()
         if not code:return await booking_question(u,state)
@@ -411,6 +429,7 @@ async def answer(u,c):
         ledger.save(user,'confirm',d)
         referral=f"\nPromoter: {d['promoter_code']}" if d.get('promoter_code') else ''
         discount=f"\nPromoter discount: {d['discount_percent']}% (S${d['price_cents']/100:.2f} per ticket)" if d.get('discount_percent') else ''
+        if d.get('public_code'):discount=f"\nDiscount code: {d['public_code']} — {d['discount_percent']}% off (S${d['price_cents']/100:.2f} per ticket)"
         if d.get('wheel_code'):discount=f"\nWheel prize: {d['wheel_label']} (one ticket only)"
         total=total_for(d,d['quantity'])
         return await say(u,f"Please confirm:\nName: {d['name']}\nContact: {d['contact']}\nSource: {d['source']}{referral}\nOffer: {d['tier']}{discount}\nQuantity: {d['quantity']}\nGuest ages: {', '.join(map(str,d['guest_ages']))}\nTotal: S${total/100:.2f}{drink_note(d)}\n\n"+('Confirm to receive your complimentary ticket.' if total==0 else 'Confirm to reserve tickets for 30 minutes and receive payment instructions.')+"",confirmation_keys())
