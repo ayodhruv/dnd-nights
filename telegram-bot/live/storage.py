@@ -29,6 +29,8 @@ JANUARY_PROMOTERS=(('DHRUV','Dhruv'),('RUDRO','Rudro'),('MARJOK','Marjok'),
                    ('SIMRITI','Simriti Kaur'),('SRISHTI','Srishti'),('SHA','sha'),
                    ('MANHA','manha'),('HAN','Han'),('SID','Sid Skywalker Allen'))
 PROMO_LIMIT=100
+PUBLIC_PROMO_CODE='DND2027'
+PUBLIC_PROMO_PERCENT=15
 
 class Ledger(WheelMixin):
     def __init__(self, path, capacity=230, event_id='DND26', hold_minutes=30, early_bird_cutoff=None, wheel_secret=None):
@@ -221,6 +223,18 @@ class Ledger(WheelMixin):
         return result
     def quote(self,code,expected_offer):
         with self.db() as db:return self._quote(db,code,expected_offer)
+    def public_promo_open(self):
+        return self.event_id=='DND27JAN'
+    def _public_quote(self,db,code,expected_offer):
+        if not self.public_promo_open() or str(code).strip().upper()!=PUBLIC_PROMO_CODE:
+            raise ValueError('That discount code is not recognised. Check the code or tap ← Back.')
+        if not expected_offer:raise ValueError('Ticket sales have ended.')
+        result=self._quote(db,None,expected_offer)
+        result.update(price_cents=expected_offer[1]*(100-PUBLIC_PROMO_PERCENT),
+                      discount_percent=PUBLIC_PROMO_PERCENT,promotion='public_discount',public_code=PUBLIC_PROMO_CODE)
+        return result
+    def public_quote(self,code,expected_offer):
+        with self.db() as db:return self._public_quote(db,code,expected_offer)
     def create(self,user,expected_offer):
         t=now(); day=t.strftime('%Y-%m-%d')
         with self.db() as db:
@@ -234,6 +248,10 @@ class Ledger(WheelMixin):
             ages=d.get('guest_ages')
             if not isinstance(ages,list) or len(ages)!=qty or any(type(age) is not int or not 1<=age<=120 for age in ages):
                 raise ValueError('Please restart with /buy and enter an age for each guest.')
+            if d.get('public_code') and (d.get('wheel_code') or d.get('promoter_code') or d.get('source')!='Promo code'):
+                raise ValueError('Discount codes cannot be combined with other codes.')
+            if d.get('source')=='Promo code' and not d.get('public_code'):
+                raise ValueError('Enter a valid discount code or restart with /buy.')
             if d.get('wheel_code') and (d.get('promoter_code') or d.get('source')!='Wheel'):
                 raise ValueError('Wheel codes cannot be combined with promoter codes.')
             if d.get('source')=='Wheel' and not d.get('wheel_code'):
@@ -243,6 +261,7 @@ class Ledger(WheelMixin):
             elif d.get('promoter_code'):
                 raise ValueError('Please start again with /buy to choose your referral source.')
             quote=(self._wheel_quote(db,user,d['wheel_code'],expected_offer,now()) if d.get('wheel_code')
+                   else self._public_quote(db,d['public_code'],expected_offer) if d.get('public_code')
                    else self._quote(db,d.get('promoter_code'),expected_offer))
             # Accept an in-progress legacy draft only when its price still matches today's rules.
             quoted_cents=d.get('price_cents')
